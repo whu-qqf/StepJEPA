@@ -1,0 +1,13 @@
+{
+  "repo": "bytedance/WMP",
+  "commit": "c232c115ada4517453ebded5019078ba055456de",
+  "files_sha256": {
+    "LICENSE.txt": "51a0c476af7f9b871310ee72a575334cf8f9bbbe0ff2952c4b712c2f21cff079",
+    "README.md": "3a10658f9342da98094aecd133a768610159688f054ad59a4f66fc4eef9c576a",
+    "dreamer/tools.py": "5e7daafd202f018cecaf73554f783f6d76787388ae96148e339e45161dc488ce",
+    "dreamer/__init__.py": "9f585ec4b9b71d1c2d1ba289aac978460ad6bfa2837b351585377e8263a86b46",
+    "dreamer/networks.py": "f8f598bef75a25142f23068735bb704523941d21e56ad2f25018c907a77cc8b4",
+    "dreamer/models.py": "41fa5de9ec938810bc8e373abc98386672da041cf420b204822370607336b1a9",
+    "dreamer/configs.yaml": "8fb8cd42c6e0f9058f965b1799f0423742adc52487638e26416523ad9a6d52ae"
+  }
+}
