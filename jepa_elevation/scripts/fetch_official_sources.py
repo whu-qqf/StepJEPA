@@ -14,21 +14,17 @@ REFS = {'ijepa': '52c1ae95d05f743e000e8f10a1f3a79b10cff048',
 def main():
     ROOT.mkdir(exist_ok=True)
     manifest_file = ROOT/'upstream_manifest.json'
-    if manifest_file.exists():
-        manifest = json.loads(manifest_file.read_text())
-        for name, sha in REFS.items():
-            if manifest[name]['commit'] != sha:
-                raise RuntimeError('Existing upstream commit differs')
-            for relative, digest in manifest[name]['sha256'].items():
-                if hashlib.sha256((ROOT/(name+'_source')/relative).read_bytes()).hexdigest() != digest:
-                    raise RuntimeError(f'Existing source changed: {name}/{relative}')
-        print('Existing pinned sources verified; no download needed')
-        return
-    manifest = {}
+    manifest = json.loads(manifest_file.read_text()) if manifest_file.exists() else {}
     for name, sha in REFS.items():
-        destination = ROOT/(name+'_source')
+        destination = ROOT / (name + '_source')
         if destination.exists():
-            raise RuntimeError(f'Inspect existing unverified directory first: {destination}')
+            record = manifest.get(name)
+            if record is None or record['commit'] != sha:
+                raise RuntimeError(f'Unverified upstream directory: {destination}')
+            for relative, digest in record['sha256'].items():
+                if hashlib.sha256((destination / relative).read_bytes()).hexdigest() != digest:
+                    raise RuntimeError(f'Existing source changed: {name}/{relative}')
+            continue
         api = f'https://api.github.com/repos/facebookresearch/{name}'
         tree = json.load(urllib.request.urlopen(f'{api}/git/trees/{sha}?recursive=1', timeout=45))
         archive = urllib.request.urlopen(f'{api}/tarball/{sha}', timeout=60).read()

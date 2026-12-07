@@ -202,7 +202,34 @@ def train(args):
     updates, best, history = 0, float("inf"), []
     severity = 25 if args.visibility_curriculum else args.train_occlude_percent
     stage_reference = None
-    for epoch in range(1 if args.smoke_steps else args.epochs):
+    first_epoch = 0
+    if args.resume:
+        saved = torch.load(args.resume / "last.pt", map_location="cpu", weights_only=False)
+        history = json.loads((args.resume / "history.json").read_text())[:saved["epoch"]]
+        for key in ("objective", "epochs", "batch_size", "seed", "ready_manifest_sha256", "supervise_all_steps",
+                    "align_all_steps", "latent_jepa", "align_height", "unet_refine", "map_width",
+                    "train_occlude_percent", "joint_visibility", "occlude_all_slots"):
+            if saved["config"].get(key) != config.get(key):
+                raise ValueError(f"Resume configuration mismatch: {key}")
+        first_epoch, updates = saved["epoch"], saved["updates"]
+        if len(history) != first_epoch or args.smoke_steps or args.visibility_curriculum:
+            raise ValueError("Resume requires complete epoch history and a fixed training protocol")
+        model.load_state_dict(saved["model"])
+        optimizer.load_state_dict(saved["optimizer"])
+        from shutil import copy2
+        best = min((row["validation"]["all"]["mae_m"] +
+                    row.get("validation_occluded", row["validation"])["all"]["mae_m"]) / 2 for row in history)
+        copy2(args.resume / "best.pt", args.output / "best.pt")
+        write_json(args.output / "history.json", history)
+        # Advance the loader and sampler RNG without loading dataset samples.
+        for _ in range(first_epoch):
+            torch.empty((), dtype=torch.int64).random_(generator=loader.generator)
+            for _ in loader.batch_sampler:
+                pass
+        torch.set_rng_state(saved["rng"])
+        torch.cuda.set_rng_state(saved["cuda_rng"][0], device)
+        print(f"[RESUME] epoch={first_epoch} updates={updates}", flush=True)
+    for epoch in range(first_epoch, 1 if args.smoke_steps else args.epochs):
         model.train()
         totals, batches = {}, 0
         for batch in (itertools.islice(loader, args.smoke_steps) if args.smoke_steps else loader):
@@ -317,6 +344,7 @@ def main():
     parser.add_argument("--ready", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--objective", choices=("world_model", "height_only"), default="world_model")
+    parser.add_argument("--resume", type=Path, help="Resume from a run directory into a new output directory.")
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--seed", type=int, default=7)

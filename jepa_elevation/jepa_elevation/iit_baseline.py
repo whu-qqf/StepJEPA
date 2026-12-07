@@ -24,7 +24,7 @@ def verify_upstream():
         if hashlib.sha256((UPSTREAM / name).read_bytes()).hexdigest() != manifest["files_sha256"][name]:
             raise RuntimeError(f"Modified IIT source: {name}")
     imported = Path(sys.modules[build_terrain_reconstructor.__module__].__file__).resolve()
-    if imported != UPSTREAM / "train/terrain_reconstruction_mlp.py":
+    if imported != (UPSTREAM / "train/terrain_reconstruction_mlp.py").resolve():
         raise RuntimeError(f"Conflicting IIT model import: {imported}")
     return UPSTREAM_COMMIT
 

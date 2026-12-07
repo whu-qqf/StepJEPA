@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--ready", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--sparse-raw", type=Path)
+    parser.add_argument("--raw", type=Path, default=Path("artifacts/wys_all_raw"))
     parser.add_argument("--random-strip", action="store_true")
     args = parser.parse_args()
     import cupy as cp
@@ -36,6 +37,8 @@ def main():
     settings.update()
     mapper = ElevationMap(settings)
     for split, runs in manifest["runs"].items():
+        if not runs:
+            continue
         strips = {}
         if args.random_strip and args.mask:
             counts = [manifest["files"][run]["windows"] for run in runs]
@@ -61,7 +64,7 @@ def main():
                 maps[i] = elevation
                 written[i] = True
 
-            raw = args.sparse_raw if args.sparse_raw and run.startswith("sparse_footholds_") else Path("artifacts/wys_all_raw")
+            raw = args.sparse_raw if args.sparse_raw and run.startswith("sparse_footholds_") else args.raw
             if run in strips:
                 patterns, groups = np.unique(strips[run].numpy().reshape(len(index), -1), axis=0, return_inverse=True)
                 for group, pattern in enumerate(patterns):

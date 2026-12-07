@@ -7,14 +7,25 @@ from pathlib import Path
 from isaaclab.app import AppLauncher
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--method", choices=("jepa_h", "jepa_h_no_elev", "hiking", "wys"), required=True)
+parser.add_argument("--method", choices=("jepa_h", "jepa_h_no_elev", "reconstructed_elev_only", "reference_elev_only", "hiking", "wys"), required=True)
 parser.add_argument("--mask", type=int, choices=(0, 50), required=True)
 parser.add_argument("--batch-per-terrain", type=int, default=100)
 parser.add_argument("--distilled", type=Path, required=True)
 parser.add_argument("--hiking-model", type=Path)
+parser.add_argument("--hiking-urdf", type=Path)
+parser.add_argument("--teacher", type=Path, help="Override the teacher checkpoint path in the run configuration.")
 parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--episodes-per-terrain", type=int, default=1000)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
+if args.method == "hiking" and (args.hiking_model is None or args.hiking_urdf is None):
+    parser.error("--hiking-model and --hiking-urdf are required for Hiking evaluation")
+if args.method in ("wys", "reference_elev_only") and args.mask:
+    parser.error("Use --mask 0 for camera-independent policies")
+if (args.batch_per_terrain <= 0 or args.batch_per_terrain % 4
+        or args.episodes_per_terrain <= 0 or args.episodes_per_terrain % args.batch_per_terrain):
+    parser.error("Use a positive batch divisible by four and an episode count divisible by the batch")
+
 app = AppLauncher(args).app
 
 import torch
@@ -54,11 +65,11 @@ traversal.GOALS = (*traversal.GOALS[:5], 2.90)
 traversal.configure_traversal(cfg)
 generator.horizontal_scale = 0.05
 
-assert 200 % args.batch_per_terrain == 0
+trials = args.episodes_per_terrain
 all_visible = wmp_data.mask_random_half(
-    torch.ones((200 * len(keys), 1, 1, 18, 32), dtype=torch.bool),
+    torch.ones((trials * len(keys), 1, 1, 18, 32), dtype=torch.bool),
     generator=torch.Generator().manual_seed(611),
-) if args.mask else torch.ones((200 * len(keys), 1, 1, 18, 32), dtype=torch.bool)
+) if args.mask else torch.ones((trials * len(keys), 1, 1, 18, 32), dtype=torch.bool)
 assert ((~all_visible).sum(dim=(-2, -1)) == args.mask * 576 // 100).all()
 mask_hash = hashlib.sha256(all_visible.numpy().tobytes()).hexdigest()
 visible = all_visible[:cfg.scene.num_envs].to(args.device)
@@ -68,22 +79,22 @@ def shared_mask(depth, **kwargs):
     return visible
 
 wmp_data.mask_random_half = shared_mask
-checkpoint = config["teacher"]
+checkpoint = str(args.teacher) if args.teacher else config["teacher"]
 if args.method == "hiking":
-    if hiking_dir is None:
-        parser.error("--hiking-model is required for Hiking evaluation")
-    env, policy, _ = make_hiking_policy(task, cfg, hiking_dir, args.device, evaluation_occlusion=args.mask)
+    env, policy, _ = make_hiking_policy(task, cfg, hiking_dir, args.device, evaluation_occlusion=args.mask, urdf_path=args.hiking_urdf)
     checkpoint = str(hiking_dir / "exported/actor.onnx")
 elif args.method == "wys":
     env, policy, _ = make_env_and_policy(task, cfg, agent, checkpoint, args.device)
 else:
     env, _, _ = make_env_and_policy(
-        task, cfg, agent, checkpoint, args.device, elev_checkpoint=str(student_dir / "reconstructor_2000.pt"),
+        task, cfg, agent, checkpoint, args.device, elev_checkpoint=str(student_dir / f"reconstructor_{config['iterations']}.pt"),
         distillation=True, gated_fpm=True, wys_patches=True, full_height=config["full_height"],
     )
     env.evaluation_occlusion = args.mask
+    env.evaluation_depth_outage = args.method in ("reconstructed_elev_only", "reference_elev_only")
+    env.evaluation_reference_height = args.method == "reference_elev_only"
     env.evaluation_height_outage = args.method == "jepa_h_no_elev"
-    checkpoint = str(student_dir / "student_2000.pt")
+    checkpoint = str(student_dir / f"student_{config['iterations']}.pt")
     student = WYSPatchStudent(
         env.get_observations(), {"policy": ["student"], "critic": ["critic"]}, env.num_actions,
         actor_hidden_dims=[512, 256, 128], full_height=config["full_height"],
@@ -91,6 +102,8 @@ else:
     student.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True)["model"])
     student.eval()
     def policy(obs):
+        if env.evaluation_depth_outage:
+            assert not obs["student"][:, :576].any().item()
         if env.evaluation_height_outage:
             assert torch.isnan(obs["student"][:, 675:]).all().item()
         return student.act_inference(obs)
@@ -102,7 +115,7 @@ columns = env_ids % len(keys)
 records = []
 try:
     with torch.inference_mode():
-        for offset in range(0, 200, args.batch_per_terrain):
+        for offset in range(0, trials, args.batch_per_terrain):
             # Restore the sampled mask for Hiking's captured tensor and the student wrapper.
             visible.copy_(all_visible[offset * len(keys):(offset + args.batch_per_terrain) * len(keys)])
             levels = (env_ids // len(keys) + offset) % 4
@@ -124,11 +137,11 @@ try:
                     break
             assert (status != 0).all(), "Unfinished first episodes"
             records.extend(status.cpu().tolist())
-            print(f"Completed {offset + args.batch_per_terrain}/200 per terrain", flush=True)
+            print(f"Completed {offset + args.batch_per_terrain}/{trials} per terrain", flush=True)
     terrains = {}
     for index, key in enumerate(keys):
         subset = records[index::len(keys)]
-        assert len(subset) == 200
+        assert len(subset) == trials
         terrains[key] = dict(success=subset.count(1), fall=subset.count(2), timeout=subset.count(3), total=len(subset))
     report = dict(method=args.method, occlusion_percent=args.mask, mask_sha256=mask_hash,
                   checkpoint=checkpoint, horizontal_scale_m=generator.horizontal_scale, terrain_seed=generator.seed, difficulty_range=[0.15, 0.55], difficulty_rows=4,

@@ -18,6 +18,8 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
         self.evaluation_occlusion = None
         self.fixed_episode_occlusion = False
         self.evaluation_height_outage = False
+        self.evaluation_depth_outage = False
+        self.evaluation_reference_height = False
         super().__init__(env, **kwargs)
         self.reconstruction = WYSReconstruction(checkpoint, self.unwrapped)
         self.reconstruction.model.requires_grad_(False)
@@ -74,7 +76,11 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
                 targets = torch.stack(self.height_targets)[times, ids]
                 self.reconstruction_sample = (depth[:, :, None], state, targets, self.age >= self.offsets.max() + delay)
         model = self.reconstruction.model
-        height = self.reconstruction.predict_height(depth[:, :, None], state)["height"]
+        if self.evaluation_reference_height:
+            scanner = env.scene["height_scanner"].data
+            height = (scanner.ray_hits_w[..., 2] - scanner.pos_w[:, 2:3]).reshape(-1, 21, 33)[..., -23:]
+        else:
+            height = self.reconstruction.predict_height(depth[:, :, None], state)["height"]
         obs = obs.clone()
         if self.distillation and not self.gated_fpm:
             obs["student"] = torch.cat((depth[:, -1].flatten(1), state[:, -1], height.flatten(1)), dim=-1)
@@ -91,7 +97,7 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
             outage = (torch.arange(self.num_envs, device=self.device) + self.age // 100) % 10
             if self.fixed_episode_occlusion or self.evaluation_occlusion is not None:
                 outage.fill_(-1)
-            visual = depth[:, -1].flatten(1).masked_fill((outage == 0)[:, None], 0)
+            visual = depth[:, -1].flatten(1).masked_fill(((outage == 0) | self.evaluation_depth_outage)[:, None], 0)
             if self.wys_patches:
                 patches = foothold_observation(height, feet, local[..., :2], mask_outside=True)
                 patches = torch.where(patches.isfinite(), patches.clamp(-1, 1), float("nan"))

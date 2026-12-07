@@ -20,7 +20,21 @@ parser.add_argument("--terrain-takeover", action="store_true")
 parser.add_argument("--resume-terrain-course", action="store_true")
 parser.add_argument("--full-height", action="store_true")
 parser.add_argument("--teacher-decay-rounds", type=int, help="Linearly reduce terrain takeover to zero over this many rounds.")
+parser.add_argument("--risk-takeover", action="store_true", help="Use persistent two-threshold teacher intervention.")
+parser.add_argument("--risk-enter", type=float, default=0.7)
+parser.add_argument("--risk-release", type=float, default=0.35)
+parser.add_argument("--risk-hold-steps", type=int, default=8)
+parser.add_argument("--risk-release-steps", type=int, default=4)
+parser.add_argument("--risk-student-fraction", type=float, default=0.2)
 args = parser.parse_args()
+if args.risk_takeover:
+    if not args.terrain_takeover or args.teacher_decay_rounds is not None or args.resume_terrain_course:
+        parser.error("--risk-takeover requires --terrain-takeover and a fresh schedule without --teacher-decay-rounds")
+    if not (0 <= args.risk_release < args.risk_enter < float("inf")):
+        parser.error("Require 0 <= --risk-release < --risk-enter < infinity")
+    if min(args.risk_hold_steps, args.risk_release_steps) < 1 or not 0 <= args.risk_student_fraction <= 1:
+        parser.error("Require positive hold/release steps and a student fraction between zero and one")
+
 if args.teacher_decay_rounds is not None and (not args.terrain_takeover or args.teacher_decay_rounds < 1):
     parser.error("--teacher-decay-rounds requires --terrain-takeover and a positive value")
 if args.full_height and not args.gated_fpm:
@@ -39,6 +53,7 @@ from isaaclab_tasks.utils import load_cfg_from_registry
 from common import make_env_and_policy
 from fpm.local_map_policy import VisualLocalMapActorCritic
 from fpm.foothold_policy import WYSPatchStudent
+from fpm.teacher_takeover import TeacherTakeover
 
 task = "FPM-G1-Play-v0"
 cfg = load_cfg_from_registry(task, "env_cfg_entry_point")
@@ -102,6 +117,9 @@ args.output.mkdir(parents=True, exist_ok=False)
     "finetune_reconstructor": args.finetune_reconstructor,
     "start_iteration": start_iteration,
     "teacher_decay_rounds": args.teacher_decay_rounds,
+    "risk_takeover": dict(enter=args.risk_enter, release=args.risk_release, hold_steps=args.risk_hold_steps,
+                          release_steps=args.risk_release_steps, student_fraction=args.risk_student_fraction,
+                          tilt_weight=2.0) if args.risk_takeover else None,
     "full_height": args.full_height,
     "student_architecture": "wys_patches" if args.gated_fpm else "visual_local_map",
     "terrain_takeover": dict(every=50, minimum_success=.90, consecutive_passes=2,
@@ -173,6 +191,13 @@ try:
         traversal.evaluate_traversal(env, teacher, terrain_names, teacher_report)
         env.evaluation_occlusion = None
         obs, _ = env.reset()
+    intervention = None
+    if args.risk_takeover:
+        intervention = TeacherTakeover(
+            env.num_envs, env.device, enter=args.risk_enter, release=args.risk_release,
+            hold_steps=args.risk_hold_steps, release_steps=args.risk_release_steps,
+            student_fraction=args.risk_student_fraction,
+        )
     for iteration in range(start_iteration, args.iterations + 1):
         if args.teacher_decay_rounds is not None:
             remaining = max(0.0, 1.0 - (iteration - start_iteration) / args.teacher_decay_rounds)
@@ -182,16 +207,35 @@ try:
         examples, labels = [], []
         resets = 0
         reconstruction_samples = []
+        if intervention is not None:
+            # Columns count total steps, teacher steps, starts, completed spans and span lengths.
+            takeover_counts = torch.zeros((len(terrain_keys), 5), device=env.device, dtype=torch.long)
         with torch.no_grad():
             for step in range(24):
                 target = teacher(obs)
                 prediction = student.act_inference(obs)
-                takeover = terrain_beta[terrain.terrain_types, None] if args.terrain_takeover else beta
-                use_teacher = torch.rand((env.num_envs, 1), device=env.device) < takeover
+                if intervention is None:
+                    takeover = terrain_beta[terrain.terrain_types, None] if args.terrain_takeover else beta
+                    use_teacher = torch.rand((env.num_envs, 1), device=env.device) < takeover
+                else:
+                    columns = terrain.terrain_types.clone()
+                    action_gap = (target - prediction).square().mean(dim=1).sqrt()
+                    gravity = env.unwrapped.scene["robot"].data.projected_gravity_b
+                    tilt = (-gravity[:, 2]).clamp(-1, 1).acos()
+                    risk = torch.maximum(action_gap, 2 * tilt)
+                    risk = torch.where(risk.isfinite(), risk, float("inf"))
+                    executing, started, duration = intervention.select(risk)
+                    use_teacher = executing[:, None]
                 examples.append(obs["student"].clone())
                 labels.append(target.clone())
                 obs, _, done, _ = env.step(torch.where(use_teacher, target, prediction))
                 resets += int(done.sum())
+                if intervention is not None:
+                    ended = done.reshape(-1).bool()
+                    duration += torch.where(ended, intervention.duration, 0)
+                    counts = torch.stack((torch.ones_like(duration), executing, started, duration > 0, duration), dim=1)
+                    takeover_counts.index_add_(0, columns, counts)
+                    intervention.reset(ended)
                 if args.finetune_reconstructor and step % 4 == 3:
                     depth, state, height, ready = env.reconstruction_sample
                     indices = torch.randperm(env.num_envs, device=env.device)[:64]
@@ -211,6 +255,15 @@ try:
         row = dict(iteration=iteration, teacher_fraction=beta, action_mse=float(loss_sum / len(batches)), resets=resets)
         if args.terrain_takeover:
             row["teacher_fraction"] = dict(zip(terrain_keys, terrain_beta.tolist()))
+        if intervention is not None:
+            row["teacher_fraction"] = {}
+            row["interventions"] = {}
+            for key, (steps, teacher_steps, starts, completed, duration) in zip(terrain_keys, takeover_counts.tolist()):
+                row["teacher_fraction"][key] = teacher_steps / max(steps, 1)
+                row["interventions"][key] = dict(
+                    teacher_steps=teacher_steps, rollout_steps=steps, starts=starts, completed=completed,
+                    completed_duration_steps=duration, mean_duration_steps=duration / completed if completed else None,
+                )
         if reconstruction_samples:
             depth, state, height = (torch.cat(values) for values in zip(*reconstruction_samples))
             if len(depth):
@@ -245,9 +298,11 @@ try:
                 route_rates.append([rows[key]["success"] / rows[key]["total"] for key in terrain_keys])
             env.evaluation_occlusion = None
             obs, _ = env.reset()
+            if intervention is not None:
+                intervention.reset(torch.ones_like(intervention.student_only))
             for index, rates in enumerate(zip(*route_rates)):
                 terrain_passes[index] = terrain_passes[index] + 1 if min(rates) >= .9 else 0
-                if args.teacher_decay_rounds is None and terrain_passes[index] == 2:
+                if intervention is None and args.teacher_decay_rounds is None and terrain_passes[index] == 2:
                     terrain_beta[index] = round(max(0., terrain_beta[index].item() - .1), 2)
                     terrain_passes[index] = 0
             next_takeover = terrain_beta.tolist()
@@ -256,7 +311,7 @@ try:
                 next_takeover = [fraction * next_remaining for fraction in initial_takeover]
             checks.append(dict(iteration=iteration, success_clean=dict(zip(terrain_keys, route_rates[0])),
                                success_occluded=dict(zip(terrain_keys, route_rates[1])),
-                               next_teacher_fraction=dict(zip(terrain_keys, next_takeover))))
+                               next_teacher_fraction=dict(zip(terrain_keys, next_takeover)) if intervention is None else None))
             (args.output / "takeover_checks.json").write_text(json.dumps(checks, indent=2))
         if args.adaptive_takeover and not args.terrain_takeover and (iteration % 20 == 0 or iteration == args.iterations):
             with torch.no_grad():

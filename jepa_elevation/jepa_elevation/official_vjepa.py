@@ -15,7 +15,7 @@ from torch import nn
 from torch.nn import functional as F
 
 ROOT = Path(__file__).resolve().parents[1]
-UPSTREAM = ROOT/'external/vjepa2_source'
+UPSTREAM = (ROOT/'external/vjepa2_source').resolve()
 UPSTREAM_COMMIT = '204698b45b3712590f06245fbfba32d3be539812'
 sys.path.insert(0, str(UPSTREAM))
 

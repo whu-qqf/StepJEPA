@@ -74,12 +74,12 @@ def torso_projected_gravity(env):
     return quat_apply_inverse(robot.data.body_quat_w[:, torso], robot.data.GRAVITY_VEC_W)
 
 
-def make_hiking_policy(task, env_cfg, model_dir, device, *, render_mode=None, evaluation_occlusion=0):
+def make_hiking_policy(task, env_cfg, model_dir, device, *, render_mode=None, evaluation_occlusion=0, urdf_path=None):
     model_dir = Path(model_dir).resolve()
     with (model_dir / "params/env.yaml").open() as stream:
         cfg = yaml.load(stream, Loader=HikingConfigLoader)
     robot_cfg = cfg["scene"]["robot"]
-    urdf = Path(__file__).resolve().parents[2] / (
+    urdf = Path(urdf_path) if urdf_path is not None else Path(__file__).resolve().parents[2] / (
         "superlocomotion/external/InstinctLab/source/instinctlab/instinctlab/"
         "tasks/parkour/urdf/g1_29dof_torsoBase_popsicle_with_shoe.urdf"
     )
