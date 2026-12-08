@@ -20,7 +20,7 @@ AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 if args.method == "hiking" and (args.hiking_model is None or args.hiking_urdf is None):
     parser.error("--hiking-model and --hiking-urdf are required for Hiking evaluation")
-if args.method in ("wys", "reference_elev_only") and args.mask:
+if args.method == "wys" and args.mask:
     parser.error("Use --mask 0 for camera-independent policies")
 if (args.batch_per_terrain <= 0 or args.batch_per_terrain % 4
         or args.episodes_per_terrain <= 0 or args.episodes_per_terrain % args.batch_per_terrain):

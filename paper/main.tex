@@ -8,75 +8,110 @@
 \definecolor{bestscore}{HTML}{174477}
 \newcommand{\best}[1]{\textcolor{bestscore}{\textbf{#1}}}
 \usepackage{xurl}
+\usepackage{placeins}
 \usepackage[hidelinks]{hyperref}
-\title{JEPA-H: Joint-Embedding Learning for Local Elevation Reconstruction and Humanoid Locomotion}
+\title{JEPA-H: Joint-Embedding Elevation Reconstruction for Robust Visual Humanoid Locomotion}
 \author{}
 \begin{document}
 \maketitle
 \begin{abstract}
-A forward-facing depth camera observes only part of the terrain near a humanoid's feet. We introduce JEPA-H, which reconstructs local elevation from a history of monocular depth and proprioception using joint-embedding supervision. The controller combines current depth with reconstructed elevation patches around predicted footholds. In simulation, Elev-JEPA achieves a mean absolute elevation error of 7.96\,cm across seven terrains under 50\% strip occlusion. Under sustained 50\% camera occlusion, JEPA-H completes 94.47\% of waypoint trials across six terrains, compared with 18.83\% for the released Hiking stair policy.
+Depth-based humanoid locomotion, exemplified by Hiking in the Wild, enables complex terrain traversal with a single onboard camera. Explicit elevation maps offer a metric representation of support surfaces that a controller can query around future contacts. We seek to provide this geometric interface from the same depth stream while maintaining control when terrain inputs are degraded or unavailable. We present JEPA-H, a visual locomotion framework that couples learned local elevation reconstruction with a gated depth-and-elevation policy, without additional exteroceptive sensors. Its reconstructor, Elev-JEPA, combines depth and proprioceptive histories and is trained with metric height supervision and same-time alignment of predicted and reference map embeddings. The policy fuses current depth features with reconstructed elevations around predicted footholds, and learns under partial image occlusion and temporary branch outages to act with the available input. In a shared-input reconstruction benchmark, Elev-JEPA achieves the lowest mean error among the evaluated methods on a majority of terrain types in both viewing conditions. Closed-loop simulation shows higher traversal success than the released Hiking policy under sustained partial occlusion, with an advantage retained when the elevation branch is disabled. Deployment on the Unitree G1 further demonstrates complex terrain traversal.
 \end{abstract}
 \begin{IEEEkeywords}
 Humanoid locomotion, elevation mapping, depth sensing, joint-embedding learning.
 \end{IEEEkeywords}
 
+\section{Introduction}
+
+Recent perceptive controllers have enabled humanoid robots to traverse stairs, gaps, and irregular terrain using onboard observations \cite{hiking,wys,dpl}. These tasks require the controller to anticipate the surface that will support the next contact. The height of a stair tread determines the clearance needed during swing, while the boundary of a stepping stone constrains where the foot can land. Explicit elevation maps provide a geometric interface for these decisions by expressing support surfaces in metric coordinates. A controller can then query the terrain around prospective contacts, as demonstrated by foothold-conditioned approaches such as WYS \cite{wys}.
+
+The same onboard depth camera can supply the terrain measurements for this geometric interface. Conventional elevation mapping registers range observations using sensor poses \cite{emc}, whereas depth-driven policies can learn actions directly from images and proprioception. Hiking in the Wild demonstrates complex terrain traversal with the depth camera onboard the Unitree G1 \cite{hiking}, motivating the use of explicit geometric control inputs while retaining this simple sensing configuration. The question is how the same depth stream can supply a local elevation estimate that a policy can query, while preserving the ability to act when that estimate or its direct visual input becomes unavailable.
+
+The reconstruction problem arises because the terrain needed for contact is not always visible at the moment of action. A forward-facing camera observes a support surface during approach, but can lose sight of it before the foot arrives. Recent depth frames retain evidence about that surface, although the evidence must be interpreted relative to the robot's changing pose. Learned temporal reconstruction, including DPL, provides a way to estimate local geometry from depth and body history \cite{dpl}. This establishes a basis for studying how an elevation predictor should be supervised when its output represents both individual heights and the spatial arrangement of support surfaces.
+
+We introduce Elev-JEPA, a recurrent local elevation predictor trained with metric height supervision and a joint-embedding objective. The metric term constrains the height at each valid grid cell. The auxiliary objective compares spatial features extracted from the predicted and reference maps at the same observation time, adding a learned comparison across neighborhoods to the numerical height residuals. This pairing retains an explicit metric output while bringing map representations into the training objective. Depth and proprioceptive histories inform the recurrent estimate, and a depth-conditioned refinement module produces the elevation grid used for foothold queries. The embedding pathway is used during training. At deployment, the policy queries the predicted metric grid.
+
+The controller must also handle incomplete terrain inputs. A predicted foothold may lie beyond the local grid, leaving some queried heights unavailable even though the latest depth frame remains usable. Conversely, removing the actor's direct depth input can leave the reconstruction pathway available. Because partial camera occlusion affects the observations shared by both pathways, robust perceptive control requires attention to how information is consumed as well as how it is reconstructed. CAP couples learned depth recovery with a proprioceptive pathway \cite{cap}. JEPA-H addresses the availability of direct visual features and queried elevations within the same actor.
+
+We combine these components in JEPA-H, a humanoid locomotion framework that uses depth and proprioception without additional exteroceptive sensors. Its gate fuses the latest depth feature with reconstructed elevations around predicted footholds, using learned feature weights together with depth availability and valid elevation coverage. While the gate defines how available information reaches the actor, action selection under changing inputs is learned through distillation with partial image occlusion and temporary removal of each actor branch. A privileged teacher supplies action targets for the states visited under these input conditions. The resulting policy is trained to use either terrain pathway as well as their combination.
+
+We make the following contributions.
+\begin{itemize}
+    \item \textbf{Elev-JEPA}, a local elevation reconstruction method that combines metric height supervision with same-time joint-embedding alignment of predicted and reference maps from depth and proprioceptive histories.
+    \item \textbf{A gated visual--elevation locomotion policy} trained with partial camera occlusion and actor branch outages to accommodate changes in terrain-input availability.
+    \item \textbf{Simulation and real-world validation}, including reconstruction and closed-loop traversal under degraded inputs in simulation, and deployment on the Unitree G1 to demonstrate complex terrain traversal using onboard sensing.
+\end{itemize}
+
 \section{Related Work}
 
-\subsection{World Models for Perception and Control}
-DreamerV3 learns latent dynamics and optimizes behavior using imagined trajectories \cite{dreamer}. Joint-embedding approaches such as I-JEPA and V-JEPA~2 predict representations of masked image regions or video observations \cite{ijepa,vjepa2}. In legged locomotion, World Model-based Perception combines visual and proprioceptive observations in a recurrent representation for control \cite{wmp}. CAP uses a recurrent world model to recover clean depth from corrupted observations and supplies its latent features alongside a proprioceptive pathway \cite{cap}. Elev-JEPA uses a recurrent history to read out metric elevation at the current time. Its auxiliary predictor aligns embeddings of the estimated and reference maps at that same time.
+The form of a terrain representation determines what the controller can use, from visual features to metric heights at candidate contacts and explicit estimates of support suitability.
 
-\subsection{Local Elevation Reconstruction}
-Elevation Mapping CuPy (EMC) builds a rolling elevation map by fusing range observations using sensor poses \cite{emc}. The IIT implementation provides a public learned height-map baseline \cite{iit}, and DPL uses cross-attention for terrain reconstruction in a depth-driven humanoid locomotion system \cite{dpl}. We compare Elev-JEPA with IIT, a DPL-style implementation, and two EMC-style baselines that fill unobserved cells using either a training-set height prior or a learned U-Net.
+\subsection{Terrain Representations and Policy Interfaces}
 
-\subsection{Perceptive Humanoid Locomotion}
-Hiking in the Wild learns to map depth and proprioception to joint actions and uses terrain-edge information during training to improve contact safety \cite{hiking}. WYS predicts footholds from body state and commands, then queries the local elevation map around those footholds \cite{wys}. TAGA uses depth, proprioception, and commands to select a region of the height scan and applies cross-attention to aggregate its geometry \cite{taga}. Our evaluated integration uses the WYS foothold interface with Elev-JEPA elevation and a direct depth feature. The released Hiking stair policy serves as the depth-driven reference in the fixed-route experiment.
+Massively parallel reinforcement learning enables locomotion training across diverse simulated terrains \cite{rudin2022}. Extreme Parkour uses privileged training and depth-based deployment for legged obstacle traversal \cite{cheng2023}. In humanoid locomotion, next-token prediction uses observation and action histories to infer control actions \cite{radosavovic2024}.
+
+Direct visual policies, exemplified by Hiking in the Wild, learn actions from depth and proprioception without requiring an explicit terrain map at the policy interface \cite{hiking}. The terrain representation remains implicit in the policy features.
+
+Elevation-based policies instead receive metric surface geometry, which can be associated with candidate contacts. WYS implements this by concentrating terrain information around predicted footholds, enabling precise height queries for foot placement \cite{wys}. TAGA takes a complementary approach, learning to select a relevant region of the height scan before aggregating its geometry \cite{taga}. While both methods connect terrain encoding to upcoming actions, they differ in how the queried region is chosen—a distinction that becomes important on sparse supports where a large visible area may contain little usable terrain.
+
+A third dimension is whether the representation encodes both geometric and suitability information. SOLE addresses this by generating foothold-affordance labels through simulated foot drops and training a recurrent encoder to predict both terrain height and the probability of maintaining support under sampled disturbances \cite{sole}. This explicit contact suitability information can help the controller avoid risky placements.
+
+JEPA-H retains metric elevation as its geometric output and uses the WYS foothold-query interface, while supplementing it with a direct depth feature for redundancy and robustness.
+
+\subsection{Reconstruction Under Limited Visibility}
+
+When the camera observes only part of the support region, two main approaches emerge. Geometric mapping systems such as EMC register range measurements using sensor poses and accumulate them in a rolling map \cite{emc}. Pose errors can misalign measurements from different frames.
+
+Learned reconstruction offers a complementary approach, estimating terrain from visual and proprioceptive context including regions with incomplete direct measurements. START uses memory-augmented reconstruction to provide an explicit local height map for quadrupedal traversal of sparse footholds \cite{start}. DPL develops depth-based humanoid locomotion around multimodal terrain reconstruction and realistic depth synthesis \cite{dpl}. Both approaches demonstrate how learned models can infer terrain geometry from partial observations.
+
+Camera placement provides another dimension of design freedom. Gait-Adaptive Perceptive Humanoid Locomotion uses a downward-facing camera to reconstruct an under-base height map and jointly adapts gait timing and whole-body actions \cite{gaitadaptive}. This prioritizes the immediate support region. Forward-facing perception, as employed by Elev-JEPA, observes terrain during approach and must retain information as that terrain leaves the current view.
+
+\subsection{Predictive Representations and Training Objectives}
+
+Temporal models can preserve information for control without exposing an explicit metric map. World Model-based Perception learns a predictive model from visual and proprioceptive observations and supplies its representation to a locomotion policy \cite{wmp}. The learned latent is the terrain interface in this design. JEPA-H uses a metric map as its geometric interface, so the controller can sample terrain heights at the footholds predicted for the current body state and command.
+
+Joint-embedding predictive architectures (JEPA) provide an alternative training principle, learning through prediction in visual representation spaces \cite{ijepa,vjepa2}.
+
+Metric reconstruction and representation learning therefore impose different forms of supervision. The former anchors predicted values to physical terrain measurements, while the latter compares information extracted by an encoder. Elev-JEPA combines these objectives by aligning embeddings of its estimated and reference elevation grids at the same observation time. This is an auxiliary comparison of reconstructed geometry, distinct from learning future latent transitions or using a world-model latent as the actor's sole terrain representation. The deployed output remains a metric grid, so the foothold interface is preserved independently of the embedding pathway used during training.
+
+\subsection{Locomotion with Degraded or Unavailable Perception}
+
+Robustness to sensing errors depends on both the perception model and the controller's use of its output. Miki et al. learn an attention-based recurrent belief encoder that integrates exteroceptive and proprioceptive observations, using terrain information when informative and relying more on proprioception when it becomes unreliable \cite{miki2022}. CAP develops this direction for humanoids through a denoising world-model pathway and a co-active proprioceptive encoder, coupled with input corruption and policy-facing feature dropout \cite{cap}. Both approaches train the controller to adapt its use of perception as observation quality changes.
+
+Adaptive gating also appears in terrain-specialized control. CMoE uses contrastive constraints to encourage different control experts to specialize across terrain types \cite{cmoe}. This addresses how action generation adapts to terrain, whereas availability-aware perception fusion addresses which observations can support the current action. JEPA-H studies the latter problem with two terrain inputs derived from one depth stream: current visual features and reconstructed foothold elevations. Its gate excludes unavailable inputs, and distillation exposes the actor to partial image occlusion and temporary loss of each branch. Because both terrain inputs originate from the camera, these branch outages are distinguished from complete loss of the shared depth stream.
 
 \section{Problem Formulation and System Overview}
-\subsection{Local reconstruction and control}
-A forward-facing depth camera provides terrain preview, while control also depends on the support surface near the feet. When the robot approaches a stair or a gap, parts of that surface can leave the camera field of view before the next contact. Recent depth measurements and body motion provide evidence about those regions. A controller can use this evidence through a robot-centered elevation grid whose coordinates remain tied to the current body pose.
-
-We study whether learned local elevation supports closed-loop humanoid locomotion and whether joint-embedding supervision improves reconstruction when part of the camera view is persistently obscured. Elev-JEPA encodes an observation history and reconstructs the current grid. The geometric loss fixes the output in metric units, while an auxiliary embedding loss matches the reconstructed and reference terrain at the same instant. JEPA-H integrates that grid with a direct depth pathway to provide geometry near the robot and visual evidence from the latest frame.
-
-The study contributes a recurrent elevation reconstructor with same-time embedding supervision, a seven-configuration reconstruction benchmark, and a closed-loop evaluation that counts completed routes and separates falls from timeouts. For locomotion, we train a privileged WYS teacher and distill it into a student that combines depth with reconstructed elevation.
-
-At control time \(t\), the robot receives a monocular depth image, a proprioceptive observation and a commanded planar velocity and yaw rate. Let \(\mathcal{I}_t=\{(\mathbf{D}_{t-5j},\mathbf{p}_{t-5j})\}_{j=0}^{7}\) denote the latest available eight-sample history at the 20\,ms control interval. The reconstruction task is to estimate the current yaw-aligned elevation grid \(\hat{\mathbf H}_t=f_\psi(\mathcal{I}_t)\) in metric units. Its coordinates follow the robot, so observations acquired earlier must inform the grid in its current reference frame. The height loss uses simulator measurements on valid cells. Embedding supervision compares the predicted and reference grids at each sampled instant.
-
-The control task is to reach a waypoint before a fall or timeout. A waypoint tracker maps the target to a velocity command. The student receives this command and body state together with two terrain features. One comes directly from the latest depth frame. The other consists of elevation patches sampled around two footholds predicted by the WYS foothold prediction module (FPM). The student's output is a vector of joint actions. The simulator supplies reference elevations and privileged teacher observations during training.
-
-\subsection{Training and deployment}
-Elev-JEPA is first trained on offline simulator trajectories. The locomotion component then uses two stages. A WYS teacher learns with simulator elevation and a foothold predictor. During DAgger, the frozen teacher labels actions at the states visited by the rollout policy. At the same time, Elev-JEPA adapts to the depth histories and body poses encountered during traversal using reference height grids from those rollouts. The resulting student and paired reconstructor are used together for deployment. The reconstruction benchmark evaluates the offline checkpoint, while the locomotion benchmark evaluates the distilled system and tests its dependence on each input branch.
+JEPA-H maps monocular depth, proprioception, and velocity commands to joint targets. Elev-JEPA estimates the current robot-local elevation grid from a short observation history. A foothold predictor selects where the policy queries the grid, and a gate combines the queried geometry with features from the latest depth frame. Simulator elevation supervises reconstruction and supplies privileged observations to the WYS teacher. The distilled student and its paired reconstructor use onboard observations at deployment.
 
 \section{Methodology}
 \subsection{Elev-JEPA reconstruction}
 \subsubsection{Observation window and map coordinates}
-Let \(\mathbf{D}_{t-j}\) and \(\mathbf{p}_{t-j}\) denote depth and body observations sampled at eight times spaced by 0.1\,s. The latest available observation anchors the history, which spans 0.7\,s between its first and last samples. We use the Hiking camera and preprocessing pipeline \cite{hiking}. A \(36\times64\) optical-axis depth image is cropped to \(18\times32\), blurred with a \(3\times3\) Gaussian kernel, and clipped and normalized over 0--2.5\,m. The body input has 99 components, including body velocity, projected gravity, joint positions and velocities, previous actions, and the velocity command.
+Elev-JEPA uses eight depth and body observations sampled at 0.1\,s intervals, with depth processed using the Hiking pipeline \cite{hiking}. At each sample, the target is a local grid aligned with the robot's current yaw. Each cell encodes the ground height in metres relative to the scanner's vertical reference. Simulator ray hits define the target heights and identify valid cells for supervision.
 
-The output is a yaw-aligned \(21\times23\) grid with 5\,cm spacing. Its entries express ground height relative to the scanner reference. The grid retains the last 23 longitudinal columns of the \(21\times33\) reference scan. In the experiments, simulator ray hits provide reference elevations and valid-cell masks.
-
-For grid indices \(i=0,\ldots,20\) and \(j=0,\ldots,22\), the scanner-frame coordinates and labels are
-\begin{gather}
-(x_j,y_i) =\bigl(0.05(j+10)-0.8,\;0.05i-0.5\bigr),\\
-\mathbf{H}_t[i,j] =z^{\rm hit}_t[i,j]-z^{\rm scan}_t.
-\end{gather}
+The output coordinate frame is tied to the latest body pose at each prediction step. Consequently, two observations of the same tread may show it at different image positions, and its location in the requested grid changes as the robot advances. We associate each depth image with its contemporaneous body state and supervise the map in the frame of that sample. The resulting representation supports direct terrain queries. A predicted foothold in the local frame identifies a neighborhood of metric heights on the grid.
 
 \subsubsection{Recurrent reconstruction and refinement}
-Figure~\ref{fig:reconstruction} shows the two paths into the map readout. A WMP-style shared CNN encodes each frame into 1,536 flattened features \cite{wmp}. A body-state MLP produces a 64-dimensional embedding. A 128-dimensional GRU updates its state with the concatenated features at each sample. During training, a shared linear readout produces a coarse grid from each recurrent state. A conditional U-Net uses that grid and spatial CNN features from the corresponding depth frame to estimate a residual. Inference returns the final refined grid in metres.
+Figure~\ref{fig:loco-training} shows how history and current spatial evidence contribute to the map. A shared depth CNN and a body-state MLP encode each observation, and a GRU~\cite{cho2014} integrates the paired features across the window. Its readout forms a coarse grid at each step, allowing earlier views to inform estimates where current depth coverage is limited. A conditional U-Net~\cite{ronneberger2015} predicts a residual using the coarse grid and spatial depth features from the corresponding frame. This gives the refinement stage access to spatial cues before they are flattened for the recurrent path. The model adds the residual to the coarse grid and converts the result back to metres using a cell-wise training mean and a training residual scale \(s\). Inference returns the last refined grid.
 
-Writing \(k=0,\ldots,7\) for the samples in chronological order, the update and readout are
-\begin{gather}
-\mathbf{u}_k = [f_d(\mathbf{D}_k),f_p(\mathbf{p}_k)],\\
-\mathbf{h}_k = \operatorname{GRU}(\mathbf{u}_k,\mathbf{h}_{k-1}),\\
-\mathbf{C}_k = \operatorname{reshape}(\mathbf{W} \mathbf{h}_k+\mathbf{b}),\\
-\hat{\mathbf{H}}_k = \mathbf{B}+s\bigl(\mathbf{C}_k+U(\mathbf{C}_k,\mathbf{A}_k)\bigr).
-\end{gather}
-Here \(\mathbf{h}_{-1}=\mathbf{0}\), \(\mathbf{B}\) is the prior grid, \(s\) is the height scale, and \(\mathbf{A}_k\) is the projected and resampled spatial feature map from depth frame \(k\). \(U\) denotes the conditional U-Net.
+During approach, a surface can contribute depth measurements before it passes out of the current view. The recurrent state carries evidence from that earlier observation into the current estimate, with body observations providing context about the intervening motion. The U-Net can refine the placement of visible structures using current image features, while its coarse-grid input supplies context in regions with limited current visibility.
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=\textwidth]{figures/elev_jepa_fixed.pdf}
-\caption{Elev-JEPA at observation step \(k\). The depth encoder supplies features to the GRU and spatial context to the U-Net. The U-Net predicts a residual on the coarse grid. During training, the height and embedding losses supervise all eight reconstructed grids against their corresponding reference grids. The controller uses the final refined grid.}
-\label{fig:reconstruction}
+\includegraphics[width=\textwidth]{figures/elev_jepah_spacing.pdf}
+\caption{JEPA-H system architecture and two-stage locomotion training. The privileged teacher and foothold predictor are trained in the first stage and frozen during DAgger. The teacher supplies action targets, and simulator elevations supervise Elev-JEPA. The student combines current depth features with patches queried from the reconstructed grid. During training, the risk score selects teacher or student execution. The action arrow shows the student path. The joint-embedding panel shows the alignment path in the reconstruction objective.}
+\label{fig:loco-training}
 \end{figure*}
+
+Let \(\mathbf h_k\) be the recurrent state after consuming sample \(k\), \(\mathbf C_k\) the coarse grid read from that state, and \(\mathbf A_k\) the depth feature channel-projected, bilinearly resampled, and reoriented to the grid layout. The residual formulation is
+\begin{equation}
+\hat{\mathbf H}_k
+ = \mathbf B + s\bigl(\mathbf C_k
+   + U_\theta([\mathbf C_k,\mathbf A_k])\bigr),
+\label{eq:metric-readout}
+\end{equation}
+where the brackets denote channel concatenation, \(\mathbf B\) is the training mean grid, and \(U_\theta\) is the conditional U-Net. The coarse term carries the recurrent estimate into the refined output, while the residual can use the spatial arrangement of the current depth features to adjust that estimate. Rearranging the features onto the output grid gives the refiner spatially indexed context.
+
+Training applies the objectives below at every step of the window. An early state is supervised using the prefix available at its own time, which gives the recurrent state a reconstruction target throughout the sequence. At deployment, only the last refined grid is read out for control.
 
 \subsubsection{Joint-embedding supervision}
 At step \(k\), let \(\mathbf{H}_{n,k}\) denote the reference grid for window \(n\), and \(V_{n,k}\) its valid cells. The height loss averages normalized squared errors across the eight steps and all valid cells:
@@ -92,106 +127,63 @@ A shared spatial encoder and projector embed each normalized map with its validi
  \frac{1}{8N}\sum_{n=1}^{N}\sum_{k=0}^{7}
  \operatorname{mean}\!\left[(q(\hat{\mathbf{Z}}_{n,k})-\operatorname{sg}(\mathbf{Z}_{n,k}))^2\right].
 \end{equation}
-Here \(\operatorname{sg}\) stops gradients through the alignment target, and \(\mathcal L_{\rm JEPA}\) in Fig.~\ref{fig:reconstruction} denotes \(\mathcal L_{\rm align}\). The full objective is
+Here \(\operatorname{sg}\) stops gradients through the alignment target, and \(\mathcal L_{\rm JEPA}\) in Fig.~\ref{fig:loco-training} denotes \(\mathcal L_{\rm align}\). The full objective is
 \begin{equation}
-\mathcal L = \mathcal L_h + 0.1\mathcal L_{\rm align}
- + 0.015\mathcal L_{\rm SIGReg}+0.01\mathcal L_{\rm bridge}.
+\mathcal L = \mathcal L_h + \lambda_a\mathcal L_{\rm align}
+ + \lambda_s\mathcal L_{\rm SIGReg}+\lambda_b\mathcal L_{\rm bridge}.
 \end{equation}
-The spatial encoder summarizes neighborhoods of each grid, so same-time alignment encourages the prediction to preserve terrain layout across cells, while the metric loss anchors the heights. SIGReg encourages the reference embeddings to follow an isotropic distribution and discourages collapse. The SADL bridge regularizes the capacity supplied by the pre-projection features relative to the demand imposed by the embedding objective \cite{sadl}. Both regularizers use the final reference map. The map encoder, projector and predictor serve the training objective.
+The weights \(\lambda_a,\lambda_s,\lambda_b\) scale the auxiliary terms. The height loss anchors each valid prediction to a metric elevation. Alignment compares spatial features of predicted and reference neighborhoods, giving the reconstructor a signal about how heights are arranged across cells. SIGReg~\cite{lejepa} encourages isotropic reference embeddings to discourage collapse. The SADL bridge regularizes the capacity of the pre-projection features relative to the embedding objective \cite{sadl}. Both regularizers act on the final reference map and supply gradients to the reference encoding pathway despite the detached alignment target.
 
-\subsection{Locomotion integration}
-\subsubsection{Stage 1. Privileged WYS teacher}
-We formulate velocity-conditioned locomotion as a partially observable Markov decision process (POMDP) \((\mathcal S,\mathcal A,P,r,\mathcal O,\Omega,\gamma)\). The simulator state \(s_t\in\mathcal S\) includes the robot configuration and velocities, the terrain, and the current velocity command. The transition kernel \(P\) advances the robot and environment after each action. The observation kernel \(\Omega\) supplies the actor with body observations, the command, and the terrain inputs defined for each controller below. The critic additionally observes simulator elevation during training.
+Both losses supervise the same map at each observation step. A cell-wise residual measures the elevation error at a fixed grid location. The shared encoder also compares patterns such as the transition between a tread and a riser across a neighborhood. The normalized height loss retains the metric constraint when maps with different heights yield similar embeddings. At inference, the reconstructed grid goes directly to the foothold sampler.
 
-At each 20\,ms control step, the policy samples a 29-dimensional action \(\mathbf{a}_t\), which the joint controller interprets as a scaled position offset from the nominal pose:
+The two embedding branches share the map encoder and projector. Each branch receives the normalized map with invalid cells set to zero and the validity mask as a separate channel. The shared mask gives both branches the same set of valid simulator target cells for comparison. The encoder retains a spatial feature grid before projection, and the predictor aligns the corresponding features of the reconstructed and reference maps. Alignment gradients flow through the predicted embedding, the refined map in \eqref{eq:metric-readout}, and its recurrent and spatial inputs. The reference features receive gradients through SIGReg and the SADL bridge on the final map. This training graph couples metric reconstruction to the embedding objective while keeping the inference interface a grid of heights.
+
+\subsection{Robust visual--elevation policy}
+In Fig.~\ref{fig:loco-training}, the frozen WYS foothold predictor estimates where each foot will land \cite{wys}. The predicted positions and the reconstructed patches sampled around them form the foothold feature \(\mathbf f_t\). A separate CNN encodes the latest depth frame into a feature \(\mathbf v_t\) of the same width. The gate fuses the two features before concatenation with body state and commands \(\mathbf p_t\).
+
 \begin{equation}
-\mathbf{q}_t^{\rm des}=\mathbf{q}^{\rm nom}+0.25\mathbf{a}_t.
+\mathbf{x}_t^\pi=[\mathbf{p}_t,\,w_{d,t}\mathbf{v}_t+w_{h,t}\mathbf{f}_t],
 \end{equation}
-We train the policy to maximize \(\mathbb E_{\pi}[\sum_{t\geq0}\gamma^t r_t]\). PPO uses the clipped policy objective \cite{ppo}
-\begin{equation}
-\begin{gathered}
-\rho_t(\theta)=
-\frac{\pi_\theta(\mathbf{a}_t\mid \mathbf{o}_t)}{\pi_{\theta_{\rm old}}(\mathbf{a}_t\mid \mathbf{o}_t)},\\
-J_{\rm clip}(\theta)=\mathbb E_t\!\left[
-\min\{\rho_t\hat A_t,\,
-\operatorname{clip}(\rho_t,1-\epsilon,1+\epsilon)\hat A_t\}
-\right].
-\end{gathered}
-\end{equation}
-We use \(\gamma=0.99\), generalized advantage estimation with \(\lambda=0.95\), and \(\epsilon=0.2\). The value loss uses coefficient 1.0.
+The actor maps \(\mathbf x_t^\pi\) to joint targets. The gate computes logits \(\ell_{i,t}\) from the paired features and adjusts their weights using availability. The depth factor \(r_{d,t}\) is one for a finite frame with a nonzero pixel and zero otherwise. The elevation factor \(r_{h,t}\) is the fraction of valid queried heights, with out-of-grid samples counted as invalid. When at least one branch is available, the weights are
 
-\subsubsection{Reward and Termination}
-The teacher uses the WYS reward terms and weights \cite{wys}. At each control step the simulator computes
 \begin{equation}
-r_t=\Delta t\sum_k w_k r_{k,t},\qquad \Delta t=0.02\,\mathrm{s}.
+w_{i,t}=\frac{r_{i,t}\exp(\ell_{i,t})}{\sum_{j\in\{d,h\}}r_{j,t}\exp(\ell_{j,t})},\qquad i\in\{d,h\}.
 \end{equation}
-The planar linear-velocity and yaw-rate rewards each take the form \(\exp(-\delta_t^2/0.5^2)\), where \(\delta_t\) is the Euclidean norm of the planar velocity error or the magnitude of the yaw-rate error, respectively. The standing reward favors the nominal joint pose when both the planar command magnitude and the absolute yaw-rate command are below 0.1 in their respective units. The posture reward penalizes a root height below 0.72\,m relative to the lower foot.
+An unavailable branch receives zero weight. If both branches are unavailable, the fused terrain feature is zero. The elevation factor measures coverage of the queried patches.
 
-\begin{table}[!t]
+For fixed logits and two available inputs, their weight ratio is the product of the learned odds and the availability ratio, \(w_{h,t}/w_{d,t}=(r_{h,t}/r_{d,t})\exp(\ell_{h,t}-\ell_{d,t})\). For example, when part of a foothold patch falls outside the grid, reduced coverage lowers its relative weight while allowing valid samples to contribute. If just one branch is available, it receives the full terrain weight. Coverage describes where samples exist. A fully covered patch can still contain inaccurate heights, and a partially occluded frame can still supply usable visual features.
+
+\begin{figure*}[!t]
 \centering
-\caption{WYS teacher reward terms.}
-\label{tab:rewards}
-\begin{tabular}{lr}
-\toprule
-Reward term & Weight \\
-\midrule
-Planar velocity tracking & \(1.0\) \\
-Yaw-rate tracking & \(1.0\) \\
-Standing near nominal pose & \(2.5\) \\
-Upright posture & \(0.25\) \\
-Vertical velocity squared & \(-0.5\) \\
-Roll and pitch angular velocity squared & \(-0.05\) \\
-Joint torque squared & \(-10^{-5}\) \\
-Joint acceleration squared & \(-2.5\times10^{-8}\) \\
-Clipped action change squared & \(-0.01\) \\
-Undesired contacts & \(-1.0\) \\
-Hip roll and yaw pose deviation & \(-1.0\) \\
-Waist pose deviation & \(-1.0\) \\
-Arm pose deviation & \(-0.1\) \\
-Non-timeout termination & \(-20.0\) \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-Table~\ref{tab:rewards} lists the implemented weights. The action-change penalty clips each joint's action difference to \([-5,5]\) before squaring it. The contact term counts non-ankle bodies whose contact force exceeds 1\,N. The pose deviation penalties use absolute joint deviations from the nominal pose.
-
-
-\begin{figure*}[t]
-\centering
-\includegraphics[width=\textwidth]{figures/loco_training_two_stage.pdf}
-\caption{Two stages of locomotion training and the local-patch student architecture. The WYS teacher uses privileged simulator elevation. During DAgger, the frozen teacher labels actions and Elev-JEPA learns from simulator elevation collected on rollouts. The student uses reconstructed elevation at deployment.}
-\label{fig:loco-training}
+\includegraphics[width=\textwidth]{figures/training_terrain_simulator.png}
+\caption{Simulator views of the terrain families used for elevation reconstruction training. The top row shows ascending stairs, descending stairs, ascending slope, and descending slope. The bottom row shows boxes, gaps, and sparse footholds, from left to right.}
+\label{fig:training-terrain-samples}
 \end{figure*}
-\subsubsection{Foothold-conditioned policy}
-In Fig.~\ref{fig:loco-training}, a frozen foothold predictor from WYS estimates the left and right foot placements. For each foot, JEPA-H combines two predicted coordinates with the \(7\times7\) patch sampled from the reconstructed elevation grid, yielding a 102-dimensional vector \(\mathbf{h}_t\) for both feet. A separate CNN maps the latest depth frame to a 102-dimensional feature \(\mathbf{v}_t\). A learned two-way softmax gate combines these features:
+
+\subsection{Distillation under input degradation}
+The WYS teacher uses PPO~\cite{schulman2017} with privileged simulator elevation. The foothold predictor learns from simulator trajectories. During DAgger~\cite{dagger}, the frozen teacher labels the visited states, and the student minimizes squared action error under the observations available to it. Inspired by LazyDAgger~\cite{lazydagger}, we select the executing policy using a state-dependent risk score
 \begin{equation}
-\mathbf{x}_t^\pi=[\mathbf{p}_t,\,w_{d,t}\mathbf{v}_t+w_{h,t}\mathbf{h}_t],
+R_t=\max\!\left\{\frac{\|\mathbf a_t^{T}-\mathbf a_t^{S}\|_2}{\sqrt{d_a}},\,2\theta_t\right\},
 \end{equation}
-where \(\mathbf{p}_t\) contains 99 body-state and command values. Gate logits are adjusted by visual availability and valid height coverage, and unavailable branches receive zero weight. An MLP with hidden widths \(512,256,128\) maps \(\mathbf{x}_t^\pi\) to 29 joint actions.
+where \(d_a\) is the action dimension and \(\theta_t\) is the body tilt from upright in radians. The teacher takes over at \(R_t\geq0.8\) and returns control after at least eight teacher steps and four consecutive steps at \(R_t\leq0.35\). At reset, 20\% of episodes are sampled for student-only execution, with teacher action labels still available. Evaluation executes the student throughout. The pretrained Elev-JEPA reconstructor also adapts to these rollouts using simulator grids and the same reconstruction objective. Action imitation and map reconstruction use separate updates, with the action loss applied to the student only.
 
-The gate computes two logits from the paired features and adds the log of a reliability term to each available branch before normalization. For depth, reliability is binary and requires a finite frame with at least one nonzero pixel. For elevation, reliability is the fraction of finite samples in the two foothold patches.
+During distillation, a randomly placed strip masks half of the processed depth image with probability \(0.5\) at each mask resampling event. The strip is shared across the depth history and affects both terrain pathways. Separate temporary outages remove either the actor's direct depth feature or its foothold elevation input. During a direct depth outage, the reconstruction history remains available. The gate determines which features can contribute to each action, and teacher targets train the student to act with the remaining information. Evaluation sustains each tested degradation for the full episode.
 
-\subsubsection{Stage 2. DAgger distillation}
-At each rollout step, the frozen WYS teacher uses simulator foothold scans to label the visited state. The student minimizes action MSE against these labels. Teacher execution probability decays linearly during the initial training phase. In parallel, a separate optimizer updates Elev-JEPA on valid rollout windows using simulator elevation and same-time embedding supervision at all eight observation steps.
+These perturbations act at different points in the system. Image occlusion changes the measurements available to both the direct encoder and the map predictor. Branch outages instead change the features supplied to the actor after the shared sensing stage. Privileged teacher labels remain available in both cases, giving the student action targets on rollouts where either visual cues or queried heights must carry the terrain information.
 
-\subsubsection{State-dependent teacher intervention}
-We also evaluate a teacher intervention rule inspired by LazyDAgger \cite{lazydagger}. At each control step, the teacher and student propose actions \(\mathbf{a}_t^T\) and \(\mathbf{a}_t^S\) on the current state using their respective observations. We compute
-\begin{equation}
-r_t^{\rm int}=\max\!\left(\frac{\|\mathbf{a}_t^T-\mathbf{a}_t^S\|_2}{\sqrt{29}},\,2\phi_t\right),
-\end{equation}
-where \(\phi_t\) is the angle in radians between the robot's upright axis and world vertical. The teacher takes control when \(r_t^{\rm int}\geq0.80\), executes at least eight control steps, and returns control once \(r_t^{\rm int}\leq0.35\) for four consecutive observations. In distillation with this rule, \(20\%\) of episodes are sampled for student-only execution, and the teacher labels each visited state in every episode.
+The teacher supplies action labels even when the student's camera or one actor input is degraded. As the student takes over execution, its own actions determine which terrain views and body states enter the next reconstruction window. Fitting the reconstructor on these rollouts couples its training distribution to the student's traversal, while simulator maps continue to provide a metric target. The actor learns the action associated with each visited state using the terrain features available after masking and gating.
 
 \section{Experiments on Elevation Reconstruction}
 \subsection{Dataset and evaluation protocol}
-Figure~\ref{fig:training-terrain-samples} shows simulator views of the training terrains. The dataset covers ascending and descending stairs, boxes, ascending and descending slopes, WYS pit gaps, and a sparse foothold course with a 4.5\,m stepping-stone section between platforms. Training uses seeds 411 and 412, validation uses seed 511, and testing uses seeds 611--615 with fixed checkpoints. Within each seed, methods share the windows that pass IIT sequence-validity checks, the valid cells in each final \(21\times23\) grid, and the strip mask for each window. We compute each seed's overall MAE by pooling its valid cells, then report the mean and sample standard deviation across seeds.
+The simulator dataset spans stairs, slopes, boxes, gaps, and sparse footholds (Fig.~\ref{fig:training-terrain-samples}). We train and evaluate on separate terrain realizations to assess generalization. Methods share eligible evaluation windows, valid grid cells, and the camera mask for each window, ensuring fair comparison across approaches. The masked condition removes half of the depth image at identical locations across the window, simulating sustained partial occlusion that commonly occurs during dynamic locomotion.
 
-The masked condition covers half of each depth frame with a horizontal or vertical strip at a random position. A window uses one strip across all eight frames. Elev-JEPA, IIT and the DPL-style implementation train with alternating unoccluded and masked batches. IIT retains its sequence-level supervision and proprioceptive representation. EMC fuses Hiking-processed depth from the start of the episode using simulator poses and ground-hit masks, with one fixed strip per masked replay. The EMC baseline fills unobserved cells with a training-set height prior. The U-Net variant learns to fill these cells from the two sets of cached maps.
+Elev-JEPA, IIT~\cite{iit}, and the DPL-style baseline train with both occlusion conditions. IIT and DPL-style provide architectural baselines. The matched Height-only control isolates the effect of adding alignment and its accompanying regularizers.
 
-The Height-only control uses the Elev-JEPA reconstruction architecture and supervises all eight predicted maps with the metric height loss \(\mathcal L_h\) alone. It shares the data splits, occlusion protocol and training budget with Elev-JEPA. This comparison isolates the joint effect of embedding alignment, SIGReg and the SADL bridge.
+EMC serves as a geometric reference, using simulator poses and ground-hit masks to fuse the processed depth into a consistent elevation map. Its U-Net variant learns to complete the resulting sparse maps through learned inpainting. The Height-only comparison fixes the Elev-JEPA architecture and training budget while removing the alignment objective and regularizers, measuring the combined effect of joint-embedding supervision and its two regularization terms (SIGReg and SADL bridge).
 
 \begin{table*}[!t]
 \centering
-\caption{Whole-grid MAE in centimetres, reported as mean $\pm$ sample standard deviation across five test seeds. Bold blue marks the lowest mean in each row.}
+\caption{Whole-grid MAE in centimetres, reported as mean $\pm$ sample standard deviation across five held-out terrain seeds using fixed offline reconstruction checkpoints. Bold blue marks the lowest mean in each row.}
 \label{tab:results}
 \footnotesize
 \setlength{\tabcolsep}{4pt}
@@ -222,49 +214,34 @@ Overall & 7.962 $\pm$ 0.614 & \best{7.840 $\pm$ 0.798} & 8.781 $\pm$ 0.560 & 11.
 \end{table*}
 
 \subsection{Reconstruction accuracy}
-\begin{figure}[t]
+We compare the complete reconstructors on shared evaluation windows and valid target cells under clear and half-image strip occlusion. Elev-JEPA achieves the lowest overall MAE with clear input. Under occlusion, it reaches 7.962\,cm, about 9\% below IIT and 31\% below DPL-style. Both EMC variants have higher overall error despite using simulator poses and ground-hit information for fusion. Height-only has the lowest occluded aggregate, and the matched loss comparison is discussed below (Table~\ref{tab:results}).
+
+The overall ranking varies by terrain. EMC with U-Net completion achieves the lowest box error under occlusion, while Elev-JEPA's error increases less on slopes than on gaps and sparse footholds. On isolated supports, a small horizontal displacement near a boundary can exchange a stone height for a pit height.
+
+In the example in Fig.~\ref{fig:reconstruction-comparison}, the predicted and reference surfaces both rise across the grid. The predicted surface shows smoother local transitions than the reference.
+
+\begin{figure}[!b]
 \centering
-\includegraphics[width=\columnwidth]{figures/robot_stairs_and_footholds.png}
-\caption{Simulator frames from a WYS stair ascent (left) and a successful JEPA-H sparse-foothold traversal (right). Colored points show the local elevations predicted online by the respective Elev-JEPA reconstructors.}
-\label{fig:stair-reconstruction}
+\includegraphics[width=\columnwidth]{figures/reconstruction_samples/depth_elevation_triptych.pdf}
+\caption{A simulation example showing the depth input, the Elev-JEPA prediction, and the simulator reference elevation. The two elevation panels show the metric surfaces available for visual comparison.}
+\label{fig:reconstruction-comparison}
 \end{figure}
 
-\begin{figure*}[t]
-\centering
-\includegraphics[width=\textwidth]{figures/training_terrain_simulator.png}
-\caption{Simulator views of the terrain families used for elevation reconstruction training. The top row shows ascending stairs, descending stairs, ascending slope, and descending slope. The bottom row shows boxes, gaps, and sparse footholds, from left to right.}
-\label{fig:training-terrain-samples}
-\end{figure*}
+\subsection{Effect of joint-embedding supervision}
+To examine the effect of supervision within the same reconstructor, the Height-only comparison fixes the recurrent architecture, metric height loss, and training conditions. The full model adds embedding alignment and its two regularizers.
 
-Table~\ref{tab:results} reports terrain-wise errors across the five test seeds. Elev-JEPA and Height-only yield overall MAEs of 7.292 and 7.352\,cm without occlusion, and 7.962 and 7.840\,cm under \(50\%\) occlusion, respectively. Under occlusion, Elev-JEPA has lower mean error on five of seven terrains than Height-only. Sparse footholds have the largest errors among the learning-based methods. Small displacements of predicted stone boundaries can assign pit heights to stone cells or vice versa, increasing whole-grid error. Figure~\ref{fig:stair-reconstruction} shows online predictions over stairs and sparse footholds.
-
-Across the five test seeds, EMC yields \(10.879\pm5.439\)\,cm MAE without occlusion and \(12.635\pm5.413\)\,cm with occlusion. Adding U-Net completion reduces these errors to \(8.583\pm3.265\)\,cm and \(9.730\pm2.292\)\,cm, respectively.
-
-
-\subsection{Effect of embedding supervision}
-The matched Height-only model provides a controlled comparison because both models regress the same eight target grids with the same reconstruction architecture. With unoccluded input, embedding supervision reduces overall MAE by 0.060\,cm. With occlusion, the overall MAE increases by 0.122\,cm, while five terrain means improve. The largest deterioration among the terrain means occurs on sparse footholds, where MAE increases from 30.385 to 31.948\,cm. This terrain accounts for the highest absolute error under both observation conditions. The results support a terrain-dependent effect of the embedding objective under the evaluated loss weights.
-
-EMC and the learned models also differ in how they use available measurements. With occlusion, EMC plus U-Net achieves the lowest box error at 4.932\,cm, while Elev-JEPA achieves 6.048\,cm. Elev-JEPA has lower pooled error across the seven terrains. The reference pose and ground-hit information used by EMC helps define the measured part of the map, while the learned models infer elevation directly from depth and body observations. The comparison therefore reports both terrain-level errors and a valid-cell-weighted aggregate.
+The joint objective reduces overall MAE from 7.352 to 7.292\,cm without occlusion. Under occlusion, five of seven terrain means improve, including both slopes and gaps. Error on sparse footholds rises from 30.385 to 31.948\,cm. The valid-cell-weighted aggregate rises from 7.840 to 7.962\,cm, reflecting the magnitude of terrain-level changes and the numbers of evaluated cells. On the gap terrain, for example, the masked MAE falls from 6.979 to 6.713\,cm, while the sparse-foothold error increases. These two discontinuous terrains therefore respond differently to the same added supervision. The five improvements describe how broadly the objective helps across terrain types, while the pooled error describes the net effect across evaluated cells.
 
 \section{Experiments on Closed-Loop Locomotion}
-\subsection{Locomotion training setup}
-The distilled policy in the main comparison uses 240 environments, 24 control steps per round, and 2,000 rounds. Teacher execution probability decays linearly from one to zero over the first 60 rounds.
+\subsection{Evaluation protocol}
+We evaluate the final distilled student and its paired rollout-updated reconstructor against the released Hiking stair policy and privileged WYS with simulator elevation \cite{hiking,wys}. Policies share the waypoint protocol, routes, and difficulty levels. A trial succeeds when the robot reaches the waypoint within 15\,s and before a fall. In masked trials, a horizontal or vertical strip covers half the depth image at the same location throughout the episode. Branch ablations hold the student weights fixed. The elevation-only conditions remove direct depth input to the actor and use either reconstructed or simulator heights for foothold queries.
 
-\subsection{Closed-loop traversal}
-For trial \(n\), define \(T_n^{\rm goal}\) as the first entry into the waypoint goal radius and \(T_n^{\rm fall}\) as the fall time. Unobserved events have time \(+\infty\). For \(N_r\) trials, the traversal success rate is
-\begin{equation}
-\mathrm{SR}=\frac{1}{N_r}\sum_{n=1}^{N_r}
-\mathbf{1}\!\left[T_n^{\rm goal}\leq15\,\mathrm{s},
-                 \ T_n^{\rm goal}<T_n^{\rm fall}\right].
-\end{equation}
+\subsection{Traversal under sustained occlusion}
 
-In the waypoint experiment, we evaluate the distilled JEPA-H student alongside the original WYS teacher with its simulator elevation scan and the released Hiking stair policy \cite{wys,hiking}. Input ablations hold the local-patch student fixed. The depth-only condition disables its elevation branch. The two elevation-only conditions disable direct depth input to the actor and sample foothold patches from either the reconstructed grid or the simulator reference grid. Elev-JEPA continues to receive the depth history in the reconstructed condition.
+We evaluate how much of the full policy's traversal capability survives sustained partial occlusion by testing the same checkpoint with and without the strip mask. The released Hiking policy provides an external depth-based reference on the shared routes. Privileged WYS provides a reference with access to simulator elevation.
 
-Each policy and viewing condition uses 1,000 first episodes per terrain, with 250 episodes at each of four difficulty levels. All runs share terrain seed 611, a 0.05\,m horizontal terrain grid and the same waypoint protocol. The controller caps forward and yaw commands at \(0.60\,\mathrm{m/s}\) and \(1.0\,\mathrm{rad/s}\), respectively. Success requires entering the \(0.40\,\mathrm{m}\) goal radius within 15\,s before a fall. The gap route crosses two trenches. The stepping-stone course spans 4.5\,m between platforms, with stone tops shortened by 0.05\,m along each axis and start and goal coordinates \(x=-2.90\,\mathrm{m}\) and \(x=+2.90\,\mathrm{m}\) relative to the tile center.
+JEPA-H drops from 98.47\% to 96.13\% overall, a decrease of 2.33 percentage points, while Hiking drops by 52.69 points (Table~\ref{tab:full-student-waypoint}). With a clear view, JEPA-H approaches the 99.93\% rate of privileged WYS. Under occlusion, JEPA-H maintains at least 99.6\% success on stairs, slopes, and double gaps. The online examples in Fig.~\ref{fig:stair-reconstruction} accompany these traversal results. Most masked failures occur on sparse footholds, where successive contacts must land on isolated supports.
 
-Camera-based conditions share the same strip for each corresponding masked trial. A randomly positioned horizontal or vertical strip covers half of the processed \(18\times32\) depth image and is set to zero in all frames throughout the episode. The privileged WYS policy and the reference-elevation student each use a camera-independent evaluation condition.
-
-\subsection{Six-terrain waypoint traversal}
 \begin{table*}[t]
 \centering
 \caption{Six-terrain waypoint traversal. Success rates (\%). Each terrain has 1,000 trials per condition. Bold blue marks the highest rate in each column within each occlusion condition.}
@@ -272,94 +249,95 @@ Camera-based conditions share the same strip for each corresponding masked trial
 \small
 \begin{tabular}{llrrrrrrr}
 \toprule
-Occlusion & Policy input & Upstairs & Downstairs & Upslope & Downslope & Double gap & Sparse footholds & Overall \\
+Occlusion & System & Upstairs & Downstairs & Upslope & Downslope & Double gap & Sparse footholds & Overall \\
 \midrule
-0\% & JEPA-H & \best{100.0} & \best{100.0} & \best{99.8} & \best{100.0} & 99.9 & 89.1 & 98.13 \\
+0\% & JEPA-H & \best{100.0} & \best{100.0} & 99.7 & \best{100.0} & \best{100.0} & 91.1 & 98.47 \\
+0\% & JEPA-H (depth only) & \best{100.0} & \best{100.0} & 99.6 & \best{100.0} & 82.0 & 70.9 & 92.08 \\
 0\% & Hiking & 93.8 & 91.8 & 98.1 & 98.0 & 47.4 & 0.0 & 71.52 \\
 0\% & WYS (privileged) & \best{100.0} & \best{100.0} & \best{99.8} & \best{100.0} & \best{100.0} & \best{99.8} & \best{99.93} \\
 \midrule
-50\% & JEPA-H & \best{100.0} & \best{99.9} & \best{99.8} & \best{100.0} & \best{99.5} & \best{67.6} & \best{94.47} \\
+50\% & JEPA-H & \best{100.0} & \best{100.0} & 99.6 & \best{100.0} & \best{99.6} & \best{77.6} & \best{96.13} \\
+50\% & JEPA-H (depth only) & \best{100.0} & \best{100.0} & \best{99.9} & \best{100.0} & 73.2 & 48.9 & 87.00 \\
 50\% & Hiking & 1.3 & 41.4 & 15.3 & 44.2 & 10.8 & 0.0 & 18.83 \\
 \bottomrule
 \end{tabular}
 \end{table*}
 
-JEPA-H completes 5,888 of 6,000 routes without occlusion and 5,668 under sustained half-image occlusion (Table~\ref{tab:full-student-waypoint}). Hiking completes 4,291 and 1,130 routes, respectively. With occlusion, JEPA-H retains 99.5\% success on the double gap and 67.6\% on sparse footholds. Privileged WYS completes 5,996 routes.
-
 \subsection{Student input ablations}
 \begin{table}[t]
 \centering
-\caption{Overall waypoint success (\%) for input ablations on the same distilled JEPA-H student. Each condition comprises 6,000 trials across six terrains. Simulator elevation is evaluated once because it is independent of camera occlusion.}
+\caption{Overall waypoint success (\%) for the dual-branch and elevation-only configurations of the same distilled JEPA-H student. Each condition comprises 6,000 trials across six terrains. The simulator-elevation condition uses reference heights with the direct depth branch disabled.}
 \label{tab:branch-ablation}
 \footnotesize
 \begin{tabular}{lrr}
 \toprule
 Student input & Unoccluded & 50\% occlusion \\
 \midrule
-Dual branch & 98.13 & 94.47 \\
-Depth only & 82.92 & 77.58 \\
-Reconstructed elevation only & 97.77 & 94.92 \\
-Simulator elevation only & 99.75 & \textemdash \\
+Dual branch & 98.47 & 96.13 \\
+Reconstructed elevation only & 98.22 & 96.63 \\
+Simulator elevation only & 99.78 & 99.78 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Under 50\% occlusion, blocking elevation reduces success by 43.7 percentage points on the double gap and 56.8 points on sparse footholds. The four stair and slope routes retain at least 99.1\% success in the depth-only condition. The reconstructed-elevation branch alone yields 94.92\% overall success under occlusion, compared with 94.47\% for both branches (Table~\ref{tab:branch-ablation}). With direct depth blocked and unoccluded reconstruction, substituting reference elevation raises sparse-foothold success from 86.8\% to 98.7\%.
+We keep the actor fixed and vary the available inputs or the source of queried heights. This evaluates how the trained policy uses each input when traversing the same routes.
 
-\subsection{Failure patterns under persistent occlusion}
-Across 6,000 routes, JEPA-H has 112 unsuccessful episodes without occlusion and 332 with occlusion. The falls and timeouts are 111 and 1 without occlusion, and 328 and 4 with occlusion. Sparse footholds account for 324 of the 332 masked failures. On this course, the robot must cross 4.5\,m of isolated supports between full platforms. It has less tolerance for errors near support boundaries than on stairs and slopes, where the continuous surface offers more locations for contact.
+\paragraph{Removing and restoring elevation}
+Closing the elevation branch tests how much traversal ability the student retains from direct depth. The depth-only mode completes 92.08\% of routes without occlusion and 87.00\% with half the image masked, exceeding Hiking on all six terrains under occlusion (Table~\ref{tab:full-student-waypoint}). Its success remains high on stairs and slopes but falls to 48.9\% on sparse footholds. Restoring elevation to the same actor raises double-gap and sparse-foothold success by 26.4 and 28.7 percentage points, respectively. The reconstructed map provides the largest gains where feasible contacts occupy separated regions.
 
-The direct depth and reconstructed elevation branches give similar overall traversal rates when the elevation branch remains available. For sparse footholds the dual-branch student is ahead by 2.3 percentage points without occlusion, while the elevation-only student is ahead by 2.5 points under occlusion. These effects are descriptive for the evaluated checkpoints and route instances. The largest change comes from removing elevation entirely, which reduces masked sparse-foothold success to 10.8\%. Supplying reference elevation in the elevation-only condition raises unoccluded sparse-foothold success to 98.7\%, indicating how much of the observed traversal gap can be recovered by changing the elevation input to the same actor.
+\paragraph{Removing direct depth}
+We disable the actor's direct depth input while preserving the history used by Elev-JEPA. The elevation-only policy completes 96.63\% of masked trials and 98.22\% with a clear view (Table~\ref{tab:branch-ablation}). Both rates are close to the corresponding dual-branch rates, showing that the elevation pathway supports most tested routes.
 
-\subsection{Closed-loop teacher intervention}
-We pair 200 sparse-foothold routes per viewing condition using matched terrain instances, waypoint assignments, and occlusion masks. Both arms use the same frozen local-patch student. One arm executes student actions throughout and the other enables threshold-based intervention on every route. Success increases from 179 to 186 without occlusion and from 147 to 161 under \(50\%\) occlusion. In the occluded pairs, 28 failures become successes and 14 successes become failures. In 17 of the 28 recovered trials, the student regains control and executes the terminal action. Teacher actions account for \(2{,}773\) of \(93{,}649\) control steps on the occluded sparse-foothold routes. In a separate end-of-distillation evaluation with teacher intervention disabled, the risk-based student completes 1,018 of 1,024 routes without occlusion and 1,009 of 1,024 under 50\% occlusion. The 100-round linear-decay student completes 1,015 and 1,007, respectively. Both runs use 1,024 environments and 2,000 distillation rounds. The evaluation uses terrain seed 611 and four difficulty levels. All differences in success counts occur on sparse footholds.
+\paragraph{Substituting reference heights}
+We supply simulator heights to the same elevation-only actor on the unoccluded routes, keeping its foothold predictor and query interface fixed. Overall success rises by 1.57 percentage points, with the largest increase on sparse footholds at 9.6 points. The substitution shows that the fixed policy remains sensitive to the supplied geometry.
 
-\subsection{Reconstruction quality and closed-loop success}
-Whole-grid MAE weights every valid cell equally, while a policy can be especially sensitive to errors around stair edges and narrow support regions.
+\subsection{Reconstruction and traversal on discontinuous terrain}
+Whole-grid MAE weights all evaluated cells, including the regions between isolated supports. The actor queries only the neighborhoods around predicted contacts. Evaluating geometry in those neighborhoods alongside whole-grid error would show how accurately the map represents the regions the policy uses.
 
-We tested this distinction by keeping the risk-intervention student fixed and swapping its elevation reconstructor. Under 50\% camera occlusion, the reconstructor updated during distillation increased sparse-foothold successes from 73 to 150 out of 200 and double-gap successes from 173 to 199 out of 200. The four stair and slope configurations each retained 200 successes with either reconstructor. The gap improvement occurred even though the updated reconstructor had higher whole-grid gap MAE on the offline test set. The swap measures the effect of changing the elevation input to this particular student, whose action policy was learned alongside the updated reconstructor.
-
-The traversal results characterize sustained strip occlusion on one simulator terrain seed.
-
-\subsection{Reconstruction after distillation}
-We evaluate the reconstruction checkpoints saved during student distillation on the same five-seed offline benchmark. The input windows, valid cells, and occlusion masks are shared across checkpoints. Table~\ref{tab:online-reconstruction} reports the result for the original checkpoint and the two reconstructors saved at the end of distillation. The offline comparison measures how the updates transfer to held-out trajectories. The waypoint swap above instead measures how the resulting elevation patches affect actions from a fixed student.
-
-\begin{table*}[t]
+\begin{figure}[!h]
 \centering
-\caption{Offline reconstruction before and after online updates during DAgger. MAE is reported in centimetres as mean $\pm$ sample standard deviation over five test seeds.}
-\label{tab:online-reconstruction}
-\small
-\begin{tabular}{lrrrr}
-\toprule
-Checkpoint & Overall, unoccluded & Overall, 50\% & Sparse footholds, unoccluded & Sparse footholds, 50\% \\
-\midrule
-Before distillation & 7.292 $\pm$ 0.775 & 7.962 $\pm$ 0.614 & 30.321 $\pm$ 4.655 & 31.947 $\pm$ 3.899 \\
-After linear-decay distillation & \best{6.207 $\pm$ 1.003} & \best{6.969 $\pm$ 1.123} & 17.293 $\pm$ 2.306 & 19.500 $\pm$ 2.563 \\
-After risk-based distillation & 6.388 $\pm$ 1.017 & 7.087 $\pm$ 1.164 & \best{17.077 $\pm$ 2.117} & \best{19.433 $\pm$ 2.376} \\
-\bottomrule
-\end{tabular}
-\end{table*}
+\includegraphics[width=\columnwidth]{figures/robot_stairs_and_footholds.png}
+\caption{JEPA-H traversing stairs (left) and sparse footholds (right) in simulation. Colored points show the local elevation predicted online by Elev-JEPA.}
+\label{fig:stair-reconstruction}
+\end{figure}
 
-Both updates reduce average sparse-foothold error by more than 12\,cm under occlusion. The other six terrains have higher mean MAE for both updated checkpoints. For example, the risk-based update increases masked stair-ascent MAE from 4.356 to 6.272\,cm and double-gap MAE from 6.713 to 8.005\,cm. The aggregate improvement is driven by the large decrease on sparse footholds. For deployment, the waypoint comparison tests the elevation map through the same patch sampling and action prediction used by the student. This distinction matters on the double gap, where the updated reconstructor yields more successful traversals with larger whole-grid error.
+\FloatBarrier
+\section{Real-Robot Deployment}
+We deployed JEPA-H on the Unitree G1 using onboard depth and proprioception. The deployment uses the sensing interface shared by the two pathways in Fig.~\ref{fig:loco-training}. A depth history supports local map reconstruction, and the latest image supplies the direct visual feature. The foothold predictor and actor consume these onboard observations through the same metric query interface described above.
 
 \section{Conclusion}
-Elev-JEPA recovers a metric local elevation grid from short histories of monocular depth and proprioception. In simulation, the distilled local-patch JEPA-H controller completes 5,668 of 6,000 waypoint trials under persistent 50\% image occlusion. The distilled JEPA-H student retains stair and slope traversal under persistent 50\% image occlusion with elevation disabled. Gaps and sparse footholds remain challenging with elevation disabled.
+Elev-JEPA combines metric height supervision with same-time embedding alignment of reconstructed and reference maps. The matched Height-only comparison shows terrain-dependent effects. The joint objective lowers pooled MAE with a clear view and lowers mean error on five of seven terrains under half-image occlusion, where pooled MAE increases slightly.
+
+JEPA-H combines direct depth with reconstructed foothold elevations and retains high traversal success under sustained half-image occlusion. The single-branch evaluations show that direct depth supports most stair and slope trials, while reconstructed elevation contributes most on double gaps and sparse footholds.
+
+We plan to release the code and configurations for training and evaluation.
 
 \begin{thebibliography}{99}
 
-\bibitem{lazydagger} R. Hoque et al., \emph{LazyDAgger: Reducing Context Switching in Interactive Imitation Learning}, arXiv:2104.00053, 2021.
-\bibitem{wys} M. Heyrman, C. Li, I. Dadiotis, and M. Hutter, \emph{Watch Your Step: Anticipated Perception for Humanoid Locomotion}. \href{https://arxiv.org/abs/2610.29612}{arXiv:2610.29612}.
-\bibitem{hiking} S. Zhu, Z. Zhuang, M. Zhao, K.-Y. Lee, and H. Zhao, \emph{Hiking in the Wild: A Scalable Perceptive Parkour Framework for Humanoids}. \href{https://arxiv.org/abs/2601.07718}{arXiv:2601.07718}.
-\bibitem{wmp} H. Lai et al., \emph{World Model-based Perception for Visual Legged Locomotion}. \href{https://arxiv.org/abs/2409.16784}{arXiv:2409.16784}.
-\bibitem{dpl} J. Sun et al., \emph{DPL: Depth-only Perceptive Humanoid Locomotion via Realistic Depth Synthesis and Cross-Attention Terrain Reconstruction}. \href{https://arxiv.org/abs/2510.07152}{arXiv:2510.07152}.
-\bibitem{iit} Dynamic Legged Systems Lab (IIT). \emph{sensors2heightmap-isaaclab}. \url{https://github.com/iit-DLSLab/sensors2heightmap-isaaclab}.
-\bibitem{ijepa} M. Assran et al. \emph{Self-Supervised Learning from Images with a Joint-Embedding Predictive Architecture}. CVPR, 2023. \url{https://arxiv.org/abs/2301.08243}.
-\bibitem{sadl} J. Sun et al., \emph{SADL: On the Demand-Supply Geometry of Representation Collapse}. \href{https://arxiv.org/abs/2611.21596}{arXiv:2611.21596}.
-\bibitem{emc} T. Miki et al. \emph{Elevation Mapping for Locomotion and Navigation using GPU}. IROS, 2022. \url{https://github.com/leggedrobotics/elevation_mapping_cupy}.
-\bibitem{taga} P. Li et al., \emph{TAGA: Terrain-aware Active Gaze Learning for Generalizable Agile Humanoid Locomotion}. \href{https://arxiv.org/abs/2606.05880}{arXiv:2606.05880}.
-\bibitem{cap} H. Chen et al., \emph{CAP: Continuously Adaptive Perception-Blind Humanoid Locomotion via Learned Denoising}. arXiv:2609.11553, 2026.
-\bibitem{dreamer} D. Hafner, J. Pasukonis, J. Ba, and T. Lillicrap, \emph{Mastering Diverse Domains through World Models}. arXiv:2301.04104.
-\bibitem{vjepa2} M. Assran et al., \emph{V-JEPA 2: Self-Supervised Video Models Enable Understanding, Prediction and Planning}. \href{https://arxiv.org/abs/2506.09985}{arXiv:2506.09985}.
-\bibitem{ppo} J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov, \emph{Proximal Policy Optimization Algorithms}. arXiv:1707.06347, 2017.
+\bibitem{hiking} S. Zhu, Z. Zhuang, M. Zhao, K.-Y. Lee, and H. Zhao, “Hiking in the Wild: A Scalable Perceptive Parkour Framework for Humanoids,” 2026. \href{https://arxiv.org/abs/2601.07718}{arXiv:2601.07718}.
+\bibitem{wys} M. Heyrman, C. Li, I. Dadiotis, and M. Hutter, “Watch Your Step: Anticipated Perception for Humanoid Locomotion,” 2026. \href{https://arxiv.org/abs/2610.29612}{arXiv:2610.29612}.
+\bibitem{dpl} J. Sun et al., “DPL: Depth-Only Perceptive Humanoid Locomotion via Realistic Depth Synthesis and Cross-Attention Terrain Reconstruction,” \emph{IEEE Robot. Autom. Lett.}, vol. 11, no. 8, pp. 9407--9414, 2026. \href{https://doi.org/10.1109/LRA.2026.3703584}{DOI}.
+\bibitem{emc} T. Miki et al., “Elevation Mapping for Locomotion and Navigation using GPU,” in \emph{Proc. IEEE/RSJ IROS}, 2022. \href{https://arxiv.org/abs/2204.12876}{arXiv:2204.12876}.
+\bibitem{cap} H. Chen et al., “CAP: Continuously Adaptive Perception-Blind Humanoid Locomotion via Learned Denoising,” 2026. \href{https://arxiv.org/abs/2609.11553}{arXiv:2609.11553}.
+\bibitem{rudin2022} N. Rudin, D. Hoeller, P. Reist, and M. Hutter, “Learning to Walk in Minutes Using Massively Parallel Deep Reinforcement Learning,” in \emph{Proc. CoRL}, 2022. \href{https://proceedings.mlr.press/v164/rudin22a.html}{PMLR}.
+\bibitem{cheng2023} X. Cheng et al., “Extreme Parkour with Legged Robots,” 2023. \href{https://arxiv.org/abs/2309.14341}{arXiv:2309.14341}.
+\bibitem{radosavovic2024} I. Radosavovic et al., “Humanoid Locomotion as Next Token Prediction,” 2024. \href{https://arxiv.org/abs/2402.19469}{arXiv:2402.19469}.
+\bibitem{taga} P. Li et al., “TAGA: Terrain-aware Active Gaze Learning for Generalizable Agile Humanoid Locomotion,” 2026. \href{https://arxiv.org/abs/2606.05880}{arXiv:2606.05880}.
+\bibitem{sole} S. Sood et al., ``SOLE Searching: Simulated Foot Drops for Perceptive Humanoid Locomotion,'' \href{https://arxiv.org/abs/2612.01397}{arXiv:2612.01397}, 2026.
+\bibitem{start} R. Yu et al., ``START: Traversing Sparse Footholds with Terrain Reconstruction,'' \href{https://arxiv.org/abs/2512.13153}{arXiv:2512.13153}, 2025.
+\bibitem{gaitadaptive} H. Song et al., ``Gait-Adaptive Perceptive Humanoid Locomotion with Real-Time Under-Base Terrain Reconstruction,'' \href{https://arxiv.org/abs/2512.07464}{arXiv:2512.07464}, 2025.
+\bibitem{wmp} H. Lai et al., “World Model-based Perception for Visual Legged Locomotion,” 2024. \href{https://arxiv.org/abs/2409.16784}{arXiv:2409.16784}.
+\bibitem{ijepa} M. Assran et al., “Self-Supervised Learning from Images with a Joint-Embedding Predictive Architecture,” in \emph{Proc. IEEE/CVF CVPR}, 2023. \href{https://openaccess.thecvf.com/content/CVPR2023/html/Assran_Self-Supervised_Learning_From_Images_With_a_Joint-Embedding_Predictive_Architecture_CVPR_2023_paper.html}{CVF Open Access}.
+\bibitem{vjepa2} M. Assran et al., “V-JEPA 2: Self-Supervised Video Models Enable Understanding, Prediction and Planning,” 2025. \href{https://arxiv.org/abs/2506.09985}{arXiv:2506.09985}.
+\bibitem{miki2022} T. Miki et al., ``Learning robust perceptive locomotion for quadrupedal robots in the wild,'' \href{https://arxiv.org/abs/2201.08117}{arXiv:2201.08117}, 2022.
+\bibitem{cmoe} S. Ma et al., ``CMoE: Contrastive Mixture of Experts for Motion Control and Terrain Adaptation of Humanoid Robots,'' \href{https://arxiv.org/abs/2603.03067}{arXiv:2603.03067}, 2026.
+\bibitem{cho2014} K. Cho et al., “Learning Phrase Representations using RNN Encoder--Decoder for Statistical Machine Translation,” 2014. \href{https://arxiv.org/abs/1406.1078}{arXiv:1406.1078}.
+\bibitem{ronneberger2015} O. Ronneberger, P. Fischer, and T. Brox, “U-Net: Convolutional Networks for Biomedical Image Segmentation,” 2015. \href{https://arxiv.org/abs/1505.04597}{arXiv:1505.04597}.
+\bibitem{lejepa} R. Balestriero and Y. LeCun, “LeJEPA: Provable and Scalable Self-Supervised Learning Without the Heuristics,” 2025. \href{https://arxiv.org/abs/2511.08544}{arXiv:2511.08544}.
+\bibitem{sadl} J. Sun et al., “SADL: On the Demand-Supply Geometry of Representation Collapse,” 2026. \href{https://arxiv.org/abs/2611.21596}{arXiv:2611.21596}.
+\bibitem{schulman2017} J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov, “Proximal Policy Optimization Algorithms,” 2017. \href{https://arxiv.org/abs/1707.06347}{arXiv:1707.06347}.
+\bibitem{dagger} S. Ross, G. Gordon, and D. Bagnell, “A Reduction of Imitation Learning and Structured Prediction to No-Regret Online Learning,” in \emph{Proc. AISTATS}, vol. 15, 2011, pp. 627--635. \href{https://proceedings.mlr.press/v15/ross11a.html}{PMLR}.
+\bibitem{lazydagger} R. Hoque et al., “LazyDAgger: Reducing Context Switching in Interactive Imitation Learning,” 2021. \href{https://arxiv.org/abs/2104.00053}{arXiv:2104.00053}.
+\bibitem{iit} Dynamic Legged Systems Lab, IIT, \emph{sensors2heightmap-isaaclab}, software repository. \href{https://github.com/iit-DLSLab/sensors2heightmap-isaaclab}{GitHub}.
 \end{thebibliography}
 \end{document}

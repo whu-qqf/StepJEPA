@@ -21,19 +21,20 @@ Provide the pretrained WYS policy and colocated FPM checkpoint, and the pretrain
 ```bash
 python scripts/train_wys_dagger.py --headless --enable_cameras --device cuda:0 \
   --teacher "$WYS_CHECKPOINT" --reconstructor "$ELEV_CHECKPOINT" \
-  --output "$DISTILLED_DIR" --num-envs 240 --iterations 2000 \
+  --output "$DISTILLED_DIR" --num-envs 1024 --iterations 2000 \
   --gated-fpm --adaptive-takeover --terrain-takeover --finetune-reconstructor \
-  --teacher-decay-rounds 60
+  --risk-takeover --risk-enter 0.8 --risk-release 0.35 \
+  --risk-hold-steps 8 --risk-release-steps 4 --risk-student-fraction 0.2
 
 python scripts/evaluate_jepah_waypoints.py --headless --enable_cameras --device cuda:0 \
-  --distilled "$DISTILLED_DIR" --output "$EVAL_DIR" --method jepa_h --mask 50 --episodes-per-terrain 1000 --batch-per-terrain 200
+  --distilled "$DISTILLED_DIR" --output "$EVAL_DIR" --method jepa_h --mask 50 --episodes-per-terrain 1000 --batch-per-terrain 100
 ```
 
 Use `--mask 0` for unobstructed evaluation. The checkpoint paths in the distillation run's configuration must resolve on the evaluation machine. The released Hiking baseline additionally requires `--hiking-model` for its ONNX exports and `--hiking-urdf` for its robot asset and adjacent meshes. See the component READMEs for the reconstruction and WYS dependencies and the bundled license files for upstream attribution.
 
 ## Paper evaluation
 
-Use the local-patch student and its paired reconstruction checkpoint from the same distillation run. Evaluate `jepa_h`, `jepa_h_no_elev`, `reconstructed_elev_only`, and `hiking` at both mask levels. Evaluate `reference_elev_only` and `wys` with `--mask 0`. These runs produce ten JSON files with the first-episode outcome for each trial. Pass `--teacher` to locate the WYS checkpoint when moving the run to another machine.
+The paper uses LazyDAgger-inspired risk-based teacher intervention during distillation. Use the local-patch student and its paired reconstruction checkpoint from the same distillation run. Evaluate `jepa_h`, `jepa_h_no_elev`, `reconstructed_elev_only`, `reference_elev_only`, `hiking` at both mask levels. Evaluate `wys` with `--mask 0`. These runs produce eleven JSON files with the first-episode outcome for each trial. Pass `--teacher` to locate the WYS checkpoint when moving the run to another machine.
 
 For the offline reconstruction benchmark, use `jepa_elevation/scripts/evaluate_matched_reconstruction.py` with the prepared dataset, selected checkpoints, and EMC caches. Place the IIT checkout at `jepa_elevation/external/sensors2heightmap-isaaclab_source` and check out commit `496830427454b224619d41795559043c610c036c`. The evaluator checks the relevant upstream source hashes against the included manifest.
 
