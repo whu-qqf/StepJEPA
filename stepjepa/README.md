@@ -4,7 +4,7 @@ This is the primary StepJEPA source package. It contains the recurrent BEV model
 
 Install with `python -m pip install -e .`. Add `vendor/rsl_rl_3_3_0` and `scripts` to `PYTHONPATH` when running the scripts from this directory. The main training entry point is `scripts/train_bev_sru_guidewalk.py`. The evaluation entry points are `scripts/validate_locomotion.py` and `scripts/validate_corridor.py`.
 
-The WYS teacher checkpoint and its paired foothold model are research inputs and are not included. The student and BEV reconstruction weights used by the paper are distributed in `../deploy/stepjepa/weights/`.
+The WYS teacher checkpoint and its paired foothold model are included in `weights/wys_teacher/`. The student and BEV reconstruction weights used by the paper are distributed in `../deploy/stepjepa/weights/`.
 
 ## Attribution and licenses
 

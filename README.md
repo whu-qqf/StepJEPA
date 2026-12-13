@@ -17,14 +17,14 @@ python -m pip install -e stepjepa
 export PYTHONPATH="$PWD/stepjepa/vendor/rsl_rl_3_3_0:$PWD/stepjepa/scripts${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-The repository does not install Isaac Sim or Isaac Lab and does not include the WYS teacher or its foothold checkpoint. Training and simulator evaluation require those to be installed or supplied separately. Keep the teacher's paired `foot_model_*.pt` beside its checkpoint because the runner loads it from the same directory. The deployment inference bundle and its evaluated student weights are included.
+The repository does not install Isaac Sim or Isaac Lab. Training and simulator evaluation require those to be installed in the environment. The WYS teacher checkpoint and its paired foothold model are included under `stepjepa/weights/wys_teacher/`.
 
 Train one of the supported student inputs on the official nine training terrains. Supply the frozen teacher and, for elevation based modes, the frozen BEV model checkpoint:
 
 ```bash
 python stepjepa/scripts/train_bev_sru_guidewalk.py \
   --headless --enable_cameras --device cuda:0 \
-  --teacher /path/to/wys_teacher.pt \
+  --teacher stepjepa/weights/wys_teacher/model_30000.pt \
   --reconstructor deploy/stepjepa/weights/bev_sru_checkpoint.pt \
   --mode elev_support --output /path/to/run
 ```

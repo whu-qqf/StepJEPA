@@ -1,0 +1,18 @@
+{
+  "source": "WYS G1 locomotion teacher used by the StepJEPA closed-loop evaluations",
+  "training_iteration": 30000,
+  "paired_foothold_iteration": 29002,
+  "files": {
+    "model_30000.pt": {
+      "bytes": 10748863,
+      "sha256": "5ea154e5282c6b7ac8493fd1cc67817a06a77d62f2dd60bfa21c9ca233326f41",
+      "format": "RSL-RL checkpoint"
+    },
+    "foot_model_29002.pt": {
+      "bytes": 121842,
+      "sha256": "8cf7b5329a1c8ef28344f5392ee602d5775df79132aba75324fe7037cd175f61",
+      "format": "TorchScript foothold predictor"
+    }
+  },
+  "license": "MIT, inherited from the WYS training code. See ../../LICENSE."
+}
