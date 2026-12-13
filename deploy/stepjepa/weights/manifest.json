@@ -1,0 +1,50 @@
+{
+  "method": "StepJEPA elev_support",
+  "student_stage": 2,
+  "student_iteration": 1500,
+  "student_observation_dim": 299,
+  "action_dim": 29,
+  "critic_observation_dim": 894,
+  "depth_frames": 8,
+  "depth_shape": [
+    18,
+    32
+  ],
+  "bev_shape": [
+    2,
+    21,
+    23
+  ],
+  "reconstruction_bounds_m": [
+    -1.5,
+    0.5
+  ],
+  "weights": {
+    "actor.ts": {
+      "bytes": 1290635,
+      "sha256": "cd09fccecc262cfc9594d3965ac0f3b77406d907a7a2c72a86f6e44bf56dd817"
+    },
+    "bev_sru.ts": {
+      "bytes": 930555,
+      "sha256": "8582a7f513f67ec6e7cb04668f1b0afc9b0eec324acbe9fc4a4eba2381eba5b4"
+    },
+    "foothold_predictor.ts": {
+      "bytes": 121908,
+      "sha256": "e80ce5b02478b938e4c57241276ab11e6df717a8ad4182cac15faf0732add3e1"
+    },
+    "student_stage2_1500.pt": {
+      "bytes": 11350911,
+      "sha256": "4fd9b39874a46142e8e56c7f9c17fe6cab73c538d2b63183a950c177b5d63cb4"
+    },
+    "bev_sru_checkpoint.pt": {
+      "bytes": 1435915,
+      "sha256": "7bf75094e9a35b7f2e18ef8956ca9ceb0ce5b9dfe775cc8e5371e7ea1d4427e3"
+    }
+  },
+  "sources": {
+    "student": "evaluated elev_support Stage 2 checkpoint, iteration 1500",
+    "reconstructor": "frozen warp-JEPA BEV-SRU checkpoint used by the student",
+    "foothold_model": "paired WYS foot predictor TorchScript checkpoint",
+    "bev_source": "BEV-SRU model implementation used to export bev_sru.ts"
+  }
+}
