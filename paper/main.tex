@@ -31,7 +31,7 @@
 \begin{document}
 \maketitle
 \begin{abstract}
-A forward-facing chest camera can see a foothold on approach and lose sight of it before touchdown. We introduce StepJEPA, which uses complete terrain available during simulation training to supervise the spatial memory built from partial depth observations. A momentum encoder supplies terrain embeddings at the same locations and times as the online recurrent state. At inference, the online model uses depth and proprioception to reconstruct local elevation and geometric support, with planar motion estimated from onboard velocities. Under half-image strip occlusion, joint-embedding training reduces held-out elevation error from \(5.80\) to \(5.61\,\mathrm{cm}\) relative to the same architecture without the embedding objective. We freeze the reconstructor and train a humanoid policy that queries its maps around predicted contacts. On a held-out course with narrowed stepping stones, the policy reaches the goal in 250 of 256 simulated trials, compared with 73 for an eight-frame depth policy trained with the same two-stage schedule.
+A forward-facing depth camera can see a foothold on approach and lose sight of it before touchdown. We introduce StepJEPA, which uses complete terrain available during simulation training to supervise the spatial memory built from partial depth observations. A momentum encoder supplies terrain embeddings at the same locations and times as the online recurrent state. At inference, the online model uses depth and proprioception to reconstruct local elevation and geometric support, with planar motion estimated from onboard velocities. Under half-image strip occlusion, joint-embedding training reduces held-out elevation error from \(5.80\) to \(5.61\,\mathrm{cm}\) relative to the same architecture without the embedding objective. We freeze the reconstructor and train a humanoid policy that queries its maps around predicted contacts. On a held-out course with narrowed stepping stones, the policy reaches the goal in 250 of 256 simulated trials, compared with 73 for an eight-frame depth policy trained with the same two-stage schedule.
 \end{abstract}
 \begin{IEEEkeywords}
 Humanoid locomotion, elevation mapping, depth sensing, joint-embedding learning, reinforcement learning.
@@ -39,7 +39,7 @@ Humanoid locomotion, elevation mapping, depth sensing, joint-embedding learning,
 
 \section{Introduction}
 
-A humanoid approaching a stepping stone can see its top from several steps away. By the time the swing foot approaches contact, the stone may already have passed below the chest camera's field of view. The intended landing position can shift as the robot moves. To judge whether that revised position lies on the stone, the controller must recover where the observed edge lies relative to the body now.
+A humanoid approaching a stepping stone can see its top from several steps away. By the time the swing foot approaches contact, the stone may already have passed below the camera's field of view. The intended landing position can shift as the robot moves. To judge whether that revised position lies on the stone, the controller must recover where the observed edge lies relative to the body now.
 
 A local elevation map gives the controller a metric description of the surface even when the foothold prediction changes~\cite{wys}. Building that map from a single forward-facing depth camera requires carrying earlier observations into the robot's current frame. Registration can recover where the observed points lie, but the resulting map may still miss parts of the surface that the camera never saw. On sparse terrain, a gap in the measurements can occur both on the top of a stone and just outside its edge. The controller needs an estimate of that boundary to judge how much room it has to land.
 
@@ -52,12 +52,12 @@ We evaluate the representation and its use in control separately. A matched reco
 \section{Related Work}
 
 \subsection{Terrain Representations for Foot Placement}
-Large-scale simulation has made it possible to learn legged control from diverse terrain and observation histories~\cite{rudin2022,cheng2023,radosavovic2024}. For a humanoid with a chest camera, Hiking in the Wild~\cite{hiking} shows that depth and proprioception can furnish the features needed to generate actions. We are interested in a control interface that can also answer a spatial query when the proposed action changes. Watch Your Step (WYS)~\cite{wys} provides such an interface by sampling metric height around predicted footholds. TAGA approaches the selection problem at the sensing stage by learning where to direct gaze~\cite{taga}. With the fixed chest camera used here, the map must supply terrain information at query locations irrespective of where the camera is looking at that instant.
+Large-scale simulation has made it possible to learn legged control from diverse terrain and observation histories~\cite{rudin2022,cheng2023,radosavovic2024}. For a humanoid with a forward-facing camera, Hiking in the Wild~\cite{hiking} shows that depth and proprioception can furnish the features needed to generate actions. We are interested in a control interface that can also answer a spatial query when the proposed action changes. Watch Your Step (WYS)~\cite{wys} provides such an interface by sampling metric height around predicted footholds. TAGA approaches the selection problem at the sensing stage by learning where to direct gaze~\cite{taga}. With the fixed camera used here, the map must supply terrain information at query locations irrespective of where the camera is looking at that instant.
 
 The geometry around a candidate contact can also reveal whether it offers enough room for the foot. On a narrow stone, the center height at a query can be accurate even when the surrounding surface ends within the footprint. SOLE learns a measure of contact suitability from simulated foot drops~\cite{sole}. StepJEPA predicts a geometric support cue from local height and relief and supplies it alongside the estimated elevation. The cue describes surface geometry, with friction and contact dynamics outside its definition.
 
 \subsection{Terrain Memory from Partial Depth}
-Geometric elevation mapping registers depth observations using sensor poses and accumulates them in a common frame~\cite{emc}. It can retain a previously seen surface in the map as the robot passes over it. A learned reconstructor can also estimate cells for which registration leaves little or no direct evidence. START uses this idea for sparse footholds, and DPL couples terrain reconstruction with depth simulation for perceptive humanoid control~\cite{start,dpl}. A downward-facing camera can change which parts of the support region are directly observable~\cite{gaitadaptive}. With a chest camera, the support region is often seen earlier on approach, so the reconstruction depends on preserving that evidence as the robot moves.
+Geometric elevation mapping registers depth observations using sensor poses and accumulates them in a common frame~\cite{emc}. It can retain a previously seen surface in the map as the robot passes over it. A learned reconstructor can also estimate cells for which registration leaves little or no direct evidence. START uses this idea for sparse footholds, and DPL couples terrain reconstruction with depth simulation for perceptive humanoid control~\cite{start,dpl}. A downward-facing camera can change which parts of the support region are directly observable~\cite{gaitadaptive}. With a forward-facing camera, the support region is often seen earlier on approach, so the reconstruction depends on preserving that evidence as the robot moves.
 
 Spatial recurrence, used in LoNG for locomotion, navigation, and gaze~\cite{long}, gives the memory an explicit spatial organization. StepJEPA places its recurrent state on a metric grid and shifts the stored features using estimated body motion before each update. A feature from an earlier observation can then be retrieved at its current grid location. The same correspondence allows the simulator's representation of that terrain cell to supervise the online memory directly.
 
@@ -71,14 +71,14 @@ A privileged teacher can provide actions for states that the student encounters 
 
 \section{Problem Formulation and System Overview}
 
-We study locomotion on a 29-DoF Unitree G1 equipped with a forward-facing chest depth camera. The policy runs at 50\,Hz and outputs actions that the simulator scales to joint position targets. Its 99-dimensional state contains body velocities, projected gravity, joint positions and velocities, the previous action, and the command for planar velocity and yaw rate. StepJEPA also receives the recent history of preprocessed chest depth.
+We study locomotion on a 29-DoF Unitree G1 equipped with a forward-facing depth camera. Its optical center lies near the head, \(0.438\,\mathrm{m}\) along the local vertical axis of the torso link. The policy runs at 50\,Hz and outputs actions that the simulator scales to joint position targets. Its 99-dimensional state contains body velocities, projected gravity, joint positions and velocities, the previous action, and the command for planar velocity and yaw rate. StepJEPA also receives the recent history of preprocessed depth.
 
-Figure~\ref{fig:clamp-schematic} highlights the two geometric constraints of chest-mounted depth sensing. First, as a foothold approaches the robot, it exits the camera frustum beneath the torso before contact, requiring short-horizon memory to bridge the blind spot. Second, near stone edges occlude deep pit floors (\(-3.0\,\mathrm{m}\)) from camera rays. Clamping both coarse inputs and supervision targets to \([-1.50,+0.50]\,\mathrm{m}\) relative to the torso link matches WYS's active readout range \((-h-0.5)\in[-1,+1]\) while preventing unobservable pit depths from dominating regression gradients.
+A foothold can leave the field of view before touchdown, and a gap rim can hide the floor even when both edges are visible (Fig.~\ref{fig:clamp-schematic}). We clamp the coarse input and reference elevations to \([-1.50,+0.50]\,\mathrm{m}\) relative to the torso. This matches the WYS readout range \((-h-0.5)\in[-1,+1]\) and limits the contribution of deep pits to the regression loss.
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figures/elevation_clamp_schematic.pdf}
-\caption{Torso-referenced elevation clamping geometry. Heights are expressed relative to the torso link (\(z=0\)) and clamped to \([-1.50,+0.50]\,\mathrm{m}\), matching WYS's active policy readout range while excluding unobservable \(-3.0\,\mathrm{m}\) pit floors occluded by near stepping-stone edges.}
+\caption{Elevation limits during a simulated gap crossing. The torso link defines zero height. Teal shows the vertical field of view after cropping, ignoring self-occlusion. Orange segments mark the lower clamp above the hatched portions of the gaps.}
 \label{fig:clamp-schematic}
 \end{figure}
 
@@ -89,7 +89,7 @@ The foothold predictor updates its expected landing locations at each control st
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/stepjepa_reconstructor.pdf}
-\caption{StepJEPA odometry-free BEV elevation and support reconstructor. Noisy depth frames are backprojected into torso-referenced coarse BEV grids clamped to \([-1.50,+0.50]\,\mathrm{m}\), integrated via onboard-velocity Ego-Warp and a 2D spatial-attention SRU, and refined by a 2-level U-Net into metric height \(\hat{\mathbf{H}}_t\) and geometric support probability \(\hat{\mathbf{S}}_t\). The training-only EMA-JEPA branch (Smooth-L1 alignment and unbounded-projection SIGReg) is discarded at deployment.}
+\caption{StepJEPA on the stepping stones in Fig.~\ref{fig:occlusion-qualitative}(a). (a) Depth returns give a coarse elevation grid and validity mask. (b) Body motion aligns the previous state before each update. The state image shows the root mean square across 64 channels. (c) The U-Net decodes elevation and support. Solid and dashed squares mark the left and right queries predicted by the frozen foothold model (FPM) in offline replay. (d) During training, the online state predicts a stop-gradient terrain embedding at the same time and cell, including cells hidden from the camera.}
 \label{fig:reconstructor}
 \end{figure*}
 
@@ -150,29 +150,29 @@ with \(\lambda_{\mathrm{sup}}=0.1\), \(\lambda_a=0.01\), and \(\lambda_s=0.0005\
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=\textwidth]{figures/training_terrain_simulator.pdf}
-\caption{Runtime simulator rendering of the final Stage~2 policy on the WYS pyramid-slope terrain (left), with representative simulator scenes for stairs, boxes, sparse footholds, and a pit-gap terrain (right). The rollout uses the 1,500-iteration checkpoint, a forward command of $0.45\,\mathrm{m/s}$, and terrain difficulty 0.75.}
-\label{fig:training-terrains}
+\includegraphics[width=\textwidth]{figures/stepjepa_traversal.pdf}
+\caption{G1 climbing stairs (left) and crossing narrow stepping stones (right). Each sequence shows one simulated traversal from left to right. Orange points show predicted elevations at the teal poses. On the right, stone footprints select the grid cells for display. Predictions below the treads remain visible through the terrain.}
+\label{fig:traversal}
 \end{figure*}
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/occlusion_completion_qualitative.pdf}
-\caption{StepJEPA reconstruction under 50\% strip occlusion. Each row shows the latest masked depth, its coarse projection, reconstructed elevation, predicted support score, and clamped reference elevation. Gray denotes unobserved cells in the coarse projection. White contours mark a support score of 0.5. The dagger identifies terrain with reference heights below the \(-1.50\,\mathrm{m}\) lower clipping bound. Panel annotations report per-window elevation MAE; Table~\ref{tab:offline-14} reports test-set means.}
+\caption{Reconstruction with a fixed strip masking half of each of eight depth frames. Each row pairs a simulated pose with the latest masked depth and its projection, the StepJEPA estimate, the clamped reference, and the predicted support score. Forward is to the right in the maps. Counts give observed cells in the latest projection. MAE covers all 483 cells of the example. White contours mark a support score of 0.5.}
 \label{fig:occlusion-qualitative}
 \end{figure*}
 
-\subsection{Frozen-Perception Foothold Policy and Three-Stage Training}
+\subsection{Foothold Control with Frozen Perception}
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/stepjepa_three_stage_control.pdf}
-\caption{Three-stage perceptive humanoid locomotion pipeline with frozen StepJEPA perception. Stage~1 trains the privileged WYS teacher and foothold predictor (FPM) and freezes both. Stage~2 freezes StepJEPA and FPM, querying two \(7\times 7\) height-and-support patches for risk-takeover DAgger and privileged-critic pretraining. Stage~3 warm-starts both actor and critic for independent rollouts under teacher-anchored PPO (\(\mathcal{L}_{\mathrm{PPO}}+\mathcal{L}_{\mathrm{Val}}-10^{-3}\mathcal{H}+2.0\mathcal{L}_{\mathrm{BC}}\)).}
+\caption{Foothold control. (a) The patches and queries from Fig.~\ref{fig:reconstructor}, the action means (bars), and the simulated G1 pose correspond to one decision in offline replay. (b) The frozen teacher labels every state and can intervene at high risk. (c) PPO initializes both actor and critic from Stage~1. Only the student acts, with the teacher still providing imitation targets.}
 \label{fig:three-stage-control}
 \end{figure*}
 
 \subsubsection{Structured ungated foothold interface}
-StepJEPA remains frozen throughout policy training and evaluation. At each control step, the frozen WYS foothold predictor~\cite{wys} gives the left and right target positions in the body frame. We transform them into the yaw-aligned map frame, round to the nearest grid cell, and gather a \(7\times7\) patch per foot from both decoded maps. We map elevation to the WYS convention by clipping \(-\hat h-0.5\) to \([-1,1]\) and convert support logits to continuous values with a sigmoid. Out-of-grid samples are set to zero. The actor receives the 99-dimensional body state, the two foothold positions, the 98 heights, and the 98 support values. The resulting 299-dimensional input is processed by an MLP with hidden widths 512, 256, and 128.
+The mapper and foothold predictor remain frozen throughout student training and evaluation (Fig.~\ref{fig:three-stage-control}). At each control step, the frozen WYS foothold predictor~\cite{wys} gives the left and right target positions in the body frame. We transform them into the yaw-aligned map frame, round to the nearest grid cell, and gather a \(7\times7\) patch per foot from both decoded maps. We map elevation to the WYS convention by clipping \(-\hat h-0.5\) to \([-1,1]\) and convert support logits to continuous values with a sigmoid. Out-of-grid samples are set to zero. The actor receives the 99-dimensional body state, the two foothold positions, the 98 heights, and the 98 support values. The resulting 299-dimensional input is processed by an MLP with hidden widths 512, 256, and 128.
 
 \subsubsection{Stage 1: Risk-takeover DAgger and critic pretraining}
 Training runs strictly on the nine official WYS training terrains (no OOD terrains or corridor walls) across 1,024 parallel environments with forward-biased commands (\(v_x \in [0.0, 1.0]\,\mathrm{m/s}\), \(v_y \in [-0.2, 0.2]\,\mathrm{m/s}\), \(\omega_z \in [-1.0, 1.0]\,\mathrm{rad/s}\)) matched to single forward-camera observability, and 50\% per-episode strip occlusion probability. Following LazyDAgger~\cite{lazydagger}, a state-dependent risk score
@@ -191,7 +191,7 @@ The clipped PPO surrogate uses the sampled student actions and their recorded lo
 \section{Experiments on Offline Elevation Reconstruction}
 
 \subsection{Protocol and Ablation Baselines}
-The nine WYS training terrains supply the reconstruction data (Fig.~\ref{fig:training-terrains}). Seeds 411 and 412 are used for training and seed 511 for validation. The test set spans seeds 611--615 and includes new realizations of the nine training terrains, along with five terrain families held out from training. We use the same test windows and masks across models and compute MAE on valid cells over the clamped height range. Training mixes clear depth and randomly placed half-image strips.
+The nine WYS training terrains supply the reconstruction data. Seeds 411 and 412 are used for training and seed 511 for validation. The test set spans seeds 611--615 and includes new realizations of the nine training terrains, along with five terrain families held out from training. We use the same test windows and masks across models and compute MAE on valid cells over the clamped height range. Training mixes clear depth and randomly placed half-image strips.
 
 The StepJEPA variants use the same data order and a 47-epoch budget. The variant without JEPA removes both alignment and SIGReg. The variants without warping and without the U-Net test spatial alignment and decoding, respectively. A ConvRNN replaces the spatially enhanced recurrent unit in the recurrence comparison. We also report an image-space CNN with a one-dimensional GRU as a reference for the full reconstruction pipeline.
 
@@ -233,7 +233,8 @@ OOD Concentric gaps & 13.95 & 14.18 & 15.12 & \best{13.72} & 13.82 & 16.81 & \be
 \subsection{Reconstruction Accuracy and Component Ablations}
 The embedding objective improves the recurrent reconstructor with its architecture held fixed. In Table~\ref{tab:offline-14}, the full model lowers clear-view MAE from 4.72 to 4.57\,cm and occluded MAE from 5.80 to 5.61\,cm. The gains hold on all clear-view terrain families and all but one under occlusion. This ablation measures the combined effect of the target alignment and SIGReg.
 
-The larger increase in error after removing motion compensation shows the importance of where the recurrent features are stored. In the occluded condition, removing the warp increases stepping-stone MAE by 2.08\,cm. Figure~\ref{fig:occlusion-qualitative} shows that the full model recovers stone tops and diagonal gap bands when the latest coarse map covers only a small part of the grid. Edge locations remain imprecise. The U-Net improves overall occluded accuracy, while the simpler decoder gives a lower mean error on the clear-view OOD group.
+The larger increase in error after removing motion compensation shows the importance of where the recurrent features are stored. In the occluded condition, removing the warp increases stepping-stone MAE by 2.08\,cm. In separate closed-loop examples (Fig.~\ref{fig:occlusion-qualitative}), StepJEPA recovers the arrangement of the stones and the diagonal bands of the gaps from sparse projections. The reconstructed edges are smoother than the reference, especially at the corners of the stones.
+The U-Net improves overall occluded accuracy, while the simpler decoder gives a lower mean error on the clear-view OOD group.
 
 Compared with the image-space GRU, the full pipeline gives its largest clear-view error reductions on pallets, stones, and concentric gaps. That comparison changes both the input representation and the recurrent architecture. On an RTX 4090, reconstruction takes 2.54\,ms for a single eight-frame window, including depth projection and final-frame decoding. A single recurrent update with a cached hidden state takes 1.16\,ms.
 
@@ -258,14 +259,14 @@ where \(\mathbf c\) is the planar linear command assigned at episode start and \
 \begin{figure}[!t]
 \centering
 \includegraphics[width=\columnwidth]{figures/foot_slice_2x2.pdf}
-\caption{Side views of the foot during unoccluded stair ascent and double-gap traversal. The solid and dashed traces show the projected online elevation and simulator ground truth, respectively. Insets show the synchronized depth frames.}
+\caption{Stair ascent (a, b) and gap crossing (c, d). Each profile spans the 23 samples along the map row nearest the right ankle. The dashed line shows the clamped simulator reference. Insets show depth recorded 20\,ms before each decision.}
 \label{fig:foot-slice}
 \end{figure}
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/closed_loop_comparison.pdf}
-\caption{Closed-loop benchmark comparison using the final 1,500-iteration Stage~2 checkpoints for Depth8-only and Ours. Ours (Stage~1) and Hiking are included as fixed references. The dashed line marks the privileged WYS reference. Panels show (a) 13-terrain Forward-biased Locomotion completion, (b) 39-combination Official Corridor traversal, and (c) zero-shot \(4.5\,\mathrm{m}\) narrow stepping-stone arrival. Ours (Stage~2) leads the onboard methods across all nine comparisons.}
+\caption{Closed-loop performance. (a, b) Circles and diamonds compare clear depth with a strip masking half the image. Sparse floors include stepping stones, gaps, and pallets. Gray circles give the privileged WYS reference. (c) Each square represents one trial on the narrow stones. Filled squares count arrivals, grouped by outcome. The bottom rows compare the two final Stage~2 policies in percentage points (pp).}
 \label{fig:closed-loop-comparison}
 \end{figure*}
 
@@ -329,7 +330,7 @@ Occl. & Method & Cont. & Step. & Sparse & All & 4.5\,m \\
 \end{table}
 
 \subsection{Closed-Loop Performance and Ablation Analysis}
-The clearest advantage of the map-based policy appears when the robot must land on small supports. It reaches the goal in 250 of 256 trials on the narrowed-stone course, compared with 73 for the depth student and 202 for the imitation-only policy. The corridor experiment shows a similar advantage where unseen walls surround sparse floors. The gap in sparse traversal is 21.05 percentage points with clear depth and 5.17 points under occlusion (Table~\ref{tab:corridor}). These comparisons measure the full terrain-query interface. The contribution of latent alignment itself is isolated in the offline reconstruction ablation.
+The advantage of the map-based policy is largest on the narrowed stepping stones (Figs.~\ref{fig:traversal} and~\ref{fig:closed-loop-comparison}). It reaches the goal in 250 of 256 trials on the narrowed-stone course, compared with 73 for the depth student and 202 for the imitation-only policy. The corridor experiment shows a similar advantage where unseen walls surround sparse floors. The gap in sparse traversal is 21.05 percentage points with clear depth and 5.17 points under occlusion (Table~\ref{tab:corridor}). These comparisons measure the full terrain-query interface. The contribution of latent alignment itself is isolated in the offline reconstruction ablation.
 
 The per-terrain Locomotion results put the overall completion gain in context (Table~\ref{tab:locomotion-per-terrain}). The map-based policy leads Depth8-only on stepping stones and concentric gaps, while Depth8-only leads on clear-view pallets. Relative to privileged WYS under the same forward-biased command protocol, the final policy travels farther along the command in the scored clear-view episodes (78.81\% versus 75.78\% completion) and falls more frequently in those episodes (4.34\% versus 0.55\%). Distance completion and fall rate thus capture different aspects of the rollout.
 
@@ -337,7 +338,7 @@ From 500 to 1,500 iterations of PPO, the map-based policy improves on narrowed s
 
 To examine errors near candidate contacts, we recompute the foothold queries offline from 128 recorded windows per terrain and seed, using nominal joint offsets. At a threshold of 0.5, support IoU under half-image occlusion is 82.5\% on stepping stones and 73.6\% on concentric gaps. The same threshold incorrectly labels 11.8\% and 24.8\% of queried deep cells as supportive. Deep cells are scored cells with a reference height at or below \(-1.35\,\mathrm{m}\). The queried patches show the errors the controller could encounter, although the predicted footholds may differ from the eventual contacts.
 
-Figure~\ref{fig:foot-slice} shows how the online elevation slices follow changes in height near the feet during stair climbing and double-gap traversal in clear view.
+In Fig.~\ref{fig:foot-slice}, the estimated heights follow the stair treads, but the transitions at the gap edges are more gradual than the reference. A small shift in the query can therefore change the estimated height near an edge.
 
 \subsection{Discussion and Limitations}
 The forward-biased command distribution matches the camera view during approach. Sustained backward or lateral travel could expose the controller to support regions outside that view. In the evaluated setting, sparse terrain under occlusion remains difficult. Falls occur in 60.0\% of the sparse corridor episodes under half-image occlusion, even though overall traversal exceeds 90\%. Evaluating all terrain families together can obscure this failure mode.
@@ -347,7 +348,7 @@ Our closed-loop results are from simulation. The RTX 4090 timings characterize r
 \section{Conclusion}
 StepJEPA trains a spatial recurrent state to predict embeddings of terrain that is only partially visible in depth. The joint objective improves elevation reconstruction in a matched ablation. In closed-loop simulation, decoding this state into maps gives the controller terrain estimates at revised foothold locations, including surfaces that have already passed out of view. The narrowed-stone trials show the value of this interface, and the deep-gap errors under occlusion show where the resulting estimates remain unreliable.
 
-\IEEEtriggeratref{5}
+
 \begin{thebibliography}{99}
 \bibitem{wys} M. Heyrman, C. Li, I. Dadiotis, and M. Hutter, ``Watch Your Step: Anticipated Perception for Humanoid Locomotion,'' 2026. \href{https://arxiv.org/abs/2610.29612}{arXiv:2610.29612}.
 \bibitem{rudin2022} N. Rudin, D. Hoeller, P. Reist, and M. Hutter, ``Learning to Walk in Minutes Using Massively Parallel Deep Reinforcement Learning,'' in \emph{Proc. CoRL}, 2022.
