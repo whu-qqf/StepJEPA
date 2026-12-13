@@ -3,9 +3,9 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fpm"
+name = "stepjepa-simulation"
 version = "1.0.0"
-description = "Foothold Prediction Model for perceptive humanoid locomotion in Isaac Lab"
+description = "StepJEPA training and evaluation environments for humanoid locomotion in Isaac Lab"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = ["rsl-rl-lib==3.3.0"]

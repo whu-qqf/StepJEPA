@@ -2,7 +2,6 @@
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import shutil
 import sys
@@ -10,23 +9,6 @@ from pathlib import Path
 
 import torch
 from torch import nn
-
-
-def load_model_source(source_dir):
-    source_dir = source_dir.expanduser().resolve()
-    if not (source_dir / "model.py").is_file():
-        raise FileNotFoundError(f"Missing BEV-SRU model.py in {source_dir}")
-    if str(source_dir) not in sys.path:
-        sys.path.insert(0, str(source_dir))
-    repository_root = Path(__file__).resolve().parents[2]
-    elevation_source = repository_root / "jepa_elevation"
-    if str(elevation_source) not in sys.path:
-        sys.path.insert(0, str(elevation_source))
-    spec = importlib.util.spec_from_file_location("stepjepa_bev_source", source_dir / "model.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module.Model
 
 
 def sha256(path):
@@ -65,8 +47,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--student", type=Path, required=True)
     parser.add_argument("--reconstructor", type=Path, required=True)
-    parser.add_argument("--bev-source", type=Path, required=True,
-                        help="Directory containing model.py and external/sadl_source/.")
     parser.add_argument("--foothold-model", type=Path, required=True,
                         help="TorchScript WYS foot predictor used during training.")
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent / "weights")
@@ -90,11 +70,11 @@ def main():
     actor_path = args.output / "actor.ts"
     actor_script.save(str(actor_path))
 
-    Model = load_model_source(args.bev_source)
-    bev_model = Model(True, warp=True, alignment_weight=.01, sigreg_weight=.0005,
-                      unbounded_sigreg=True).eval()
-    bev_state = torch.load(args.reconstructor, map_location="cpu", weights_only=True)
-    bev_model.load_state_dict(bev_state, strict=True)
+    repository = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(repository / "watch_your_step"))
+    from fpm.bev_sru import load_frozen_bev
+
+    bev_model = load_frozen_bev(args.reconstructor, "cpu")
     bev_script_module = BEVInference(bev_model).eval()
     bev_example = (torch.zeros(1, 8, 2, 21, 23), torch.zeros(1, 8, 99))
     bev_script = torch.jit.freeze(torch.jit.trace(bev_script_module, bev_example).eval())
@@ -126,7 +106,7 @@ def main():
             "student": "evaluated elev_support Stage 2 checkpoint, iteration 1500",
             "reconstructor": "frozen warp-JEPA BEV-SRU checkpoint used by the student",
             "foothold_model": "paired WYS foot predictor TorchScript checkpoint",
-            "bev_source": "BEV-SRU model implementation used to export bev_sru.ts",
+            "bev_source": "BEV-SRU inference implementation bundled with StepJEPA",
         },
     }
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

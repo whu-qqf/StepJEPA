@@ -17,9 +17,4 @@ outputs/
 experiments/
 .env
 
-# Separately installed baseline sources and runtime
-/jepa_elevation/external/sensors2heightmap-isaaclab_source
-/jepa_elevation/external/elevation_mapping_cupy_source
-/jepa_elevation/external/emc_runtime
-/jepa_elevation/external/vjepa2_source
-/jepa_elevation/external/ijepa_source
+*.hydra/

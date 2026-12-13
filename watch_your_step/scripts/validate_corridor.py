@@ -10,7 +10,6 @@ from isaaclab.app import AppLauncher
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", type=str, default="FPM-G1-Validate-Corridor-v0")
 parser.add_argument("--checkpoint", type=str, required=True)
-parser.add_argument("--distilled", type=Path)
 parser.add_argument("--output", type=Path)
 parser.add_argument("--rounds", type=int, default=4, help="Episodes per robot.")
 parser.add_argument("--num_envs", type=int, default=None)
@@ -63,31 +62,8 @@ def main(env_cfg, agent_cfg):
                                          env.num_actions, env.device)
         policy = student.act_inference
         run_dir = str(args_cli.output.parent if args_cli.output else args_cli.closed_loop_student.parent)
-    elif args_cli.distilled is None:
-        env, policy, run_dir = make_env_and_policy(args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device)
     else:
-        from fpm.foothold_policy import WYSPatchStudent
-
-        config = json.loads((args_cli.distilled / "config.json").read_text())
-        mode = config.get("student_mode", "gated")
-        frames = config.get("visual_frames", 1)
-        iteration = config["iterations"]
-        reconstructor = None if mode == "depth8_only" else str(args_cli.distilled / f"reconstructor_{iteration}.pt")
-        env, _, _ = make_env_and_policy(
-            args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device,
-            elev_checkpoint=reconstructor, distillation=True, gated_fpm=True,
-            wys_patches=True, full_height=config["full_height"], visual_frames=frames, student_mode=mode,
-        )
-        env.evaluation_occlusion = 0
-        student = WYSPatchStudent(
-            env.get_observations(), {"policy": ["student"], "critic": ["critic"]}, env.num_actions,
-            actor_hidden_dims=[512, 256, 128], full_height=config["full_height"],
-            gate_mode=config.get("gate_mode", "softmax"), visual_frames=frames, student_mode=mode,
-        ).to(env.device)
-        checkpoint = args_cli.distilled / f"student_{iteration}.pt"
-        student.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True)["model"])
-        policy = student.eval().act_inference
-        run_dir = args_cli.distilled
+        env, policy, run_dir = make_env_and_policy(args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device)
     u = env.unwrapped
     dev, n = u.device, u.num_envs
     terrain = u.scene.terrain

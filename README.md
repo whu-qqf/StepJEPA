@@ -1,47 +1,44 @@
-# JEPA-H
+# StepJEPA
 
-JEPA-H reconstructs local terrain elevation from monocular depth history and proprioception, then uses the reconstructed terrain for humanoid waypoint locomotion. The policy combines the latest depth frame with two local elevation patches centered on predicted footholds.
+StepJEPA combines joint embedding prediction with recurrent local elevation mapping for humanoid foothold control. This repository contains the paper, the Isaac Lab training and evaluation pipeline, and a simulator independent inference bundle for Unitree G1.
 
-- `jepa_elevation/` contains the Elev-JEPA model, depth pipeline, training scripts, and reconstruction baselines.
-- `watch_your_step/` contains the WYS integration and the WYS teacher, DAgger, and waypoint evaluation entry points.
+## Repository map
 
-## Simulation workflow
+- `watch_your_step/` contains the G1 environment, terrain definitions, student training and benchmark scripts.
+- `deploy/stepjepa/` contains the runtime, export utility, and evaluated Stage 2 weights.
+- `paper/` contains the manuscript source, compiled PDF, and figures required to build it.
 
-Use Isaac Lab 2.3.2 and a compatible Isaac Sim installation. Install the WYS package and add the reconstruction package and pinned RSL-RL source to the Python path.
+## Training and evaluation
 
-```bash
-ROOT="$(pwd)"
-python -m pip install -e "$ROOT/watch_your_step"
-export PYTHONPATH="$ROOT/watch_your_step/vendor/rsl_rl_3_3_0:$ROOT/watch_your_step/scripts:$ROOT/jepa_elevation${PYTHONPATH:+:$PYTHONPATH}"
-cd "$ROOT/watch_your_step"
-```
-
-Provide the pretrained WYS policy and colocated FPM checkpoint, and the pretrained Elev-JEPA checkpoint. The following commands use shell variables for their paths and the run directories.
+The simulator pipeline requires Isaac Sim 5.1, Isaac Lab 2.3, PyTorch with CUDA, and a pretrained WYS teacher checkpoint with its paired foothold model. Install the project in the Isaac Lab Python environment:
 
 ```bash
-python scripts/train_wys_dagger.py --headless --enable_cameras --device cuda:0 \
-  --teacher "$WYS_CHECKPOINT" --reconstructor "$ELEV_CHECKPOINT" \
-  --output "$DISTILLED_DIR" --num-envs 1024 --iterations 2000 \
-  --gated-fpm --adaptive-takeover --terrain-takeover --finetune-reconstructor \
-  --risk-takeover --risk-enter 0.8 --risk-release 0.35 \
-  --risk-hold-steps 8 --risk-release-steps 4 --risk-student-fraction 0.2
-
-python scripts/evaluate_jepah_waypoints.py --headless --enable_cameras --device cuda:0 \
-  --distilled "$DISTILLED_DIR" --output "$EVAL_DIR" --method jepa_h --mask 50 --episodes-per-terrain 1000 --batch-per-terrain 100
+python -m pip install -e watch_your_step
+export PYTHONPATH="$PWD/watch_your_step/vendor/rsl_rl_3_3_0:$PWD/watch_your_step/scripts${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-Use `--mask 0` for unobstructed evaluation. The checkpoint paths in the distillation run's configuration must resolve on the evaluation machine. The released Hiking baseline additionally requires `--hiking-model` for its ONNX exports and `--hiking-urdf` for its robot asset and adjacent meshes. See the component READMEs for the reconstruction and WYS dependencies and the bundled license files for upstream attribution.
+Train one of the supported student inputs on the official nine training terrains. Supply the frozen teacher and, for elevation based modes, the frozen BEV model checkpoint:
 
-## Paper evaluation
+```bash
+python watch_your_step/scripts/train_bev_sru_guidewalk.py \
+  --headless --enable_cameras --device cuda:0 \
+  --teacher /path/to/wys_teacher.pt \
+  --reconstructor /path/to/bev_sru_jepa.pt \
+  --mode elev_support --output /path/to/run
+```
 
-The paper uses LazyDAgger-inspired risk-based teacher intervention during distillation. Use the local-patch student and its paired reconstruction checkpoint from the same distillation run. Evaluate `jepa_h`, `jepa_h_no_elev`, `reconstructed_elev_only`, `reference_elev_only`, `hiking` at both mask levels. Evaluate `wys` with `--mask 0`. These runs produce eleven JSON files with the first-episode outcome for each trial. Pass `--teacher` to locate the WYS checkpoint when moving the run to another machine.
+Use `--mode depth8_only` to train the depth history baseline without a reconstructor. Set `--stage1-iterations` and `--stage2-iterations` to control training length. The script saves its configuration, online alignment diagnostics, training log, and checkpoints in the output directory.
 
-For the offline reconstruction benchmark, use `jepa_elevation/scripts/evaluate_matched_reconstruction.py` with the prepared dataset, selected checkpoints, and EMC caches. Place the IIT checkout at `jepa_elevation/external/sensors2heightmap-isaaclab_source` and check out commit `496830427454b224619d41795559043c610c036c`. The evaluator checks the relevant upstream source hashes against the included manifest.
+The benchmark scripts accept the WYS environment checkpoint plus a closed loop student checkpoint. Use `--forward-biased` in the locomotion evaluator for the paper's `v_x=[0,1]`, `v_y=[-0.2,0.2]`, and `omega_z=[-1,1]` protocol. See `watch_your_step/scripts/validate_locomotion.py` and `watch_your_step/scripts/validate_corridor.py` for terrain sets, occlusion settings, and output options. The fixed 4.5 m narrow stepping stone route is enabled with `--challenge-terrains --sparse-platform-course --traversal-output` in the locomotion evaluator.
 
-Run `python jepa_elevation/scripts/fetch_official_sources.py` from the repository root to install and verify the pinned Meta model sources for the additional Hiking and V-JEPA model tests.
+## Deployment
+
+The checked in deployment bundle runs without Isaac Sim. Start with [`deploy/README.md`](deploy/README.md) for its input layout, coordinate conventions, and TorchScript export command.
 
 ## Paper
 
-[Manuscript PDF](paper/main.pdf) · [LaTeX source](paper/main.tex)
+Build the manuscript from `paper/` with `latexmk -xelatex main.tex`. The source and all referenced figures are included.
 
-Build from `paper/` with `latexmk -xelatex main.tex`.
+## License
+
+The StepJEPA project code is released under the MIT License in [`watch_your_step/LICENSE`](watch_your_step/LICENSE). Vendored third party code and robot assets retain their upstream licenses. See the notices in `watch_your_step/` and `watch_your_step/vendor/rsl_rl_3_3_0/` before redistributing those files.

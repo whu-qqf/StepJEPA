@@ -230,7 +230,7 @@ class Logger:
 
     def save_model(self, path: str, it: int) -> None:
         """Save the model to external logging services if specified."""
-        if self.writer and not self.disable_logs and self.logger_type in ["neptune", "wandb", "swanlab"]:
+        if self.writer and not self.disable_logs and self.logger_type in ["neptune", "wandb"]:
             self.writer.save_model(path, it)
 
     def _prepare_logging_writer(self) -> None:
@@ -247,17 +247,13 @@ class Logger:
                 from rsl_rl.utils.wandb_utils import WandbSummaryWriter
 
                 self.writer = WandbSummaryWriter(log_dir=self.log_dir, flush_secs=10, cfg=self.cfg)
-            elif self.logger_type == "swanlab":
-                from fpm.swanlab_utils import SwanlabSummaryWriter
-
-                self.writer = SwanlabSummaryWriter(log_dir=self.log_dir, flush_secs=10, cfg=self.cfg)
             elif self.logger_type == "tensorboard":
                 from torch.utils.tensorboard import SummaryWriter
 
                 self.writer = SummaryWriter(log_dir=self.log_dir, flush_secs=10)
             else:
                 raise ValueError(
-                    "Logger type not found. Please choose 'wandb', 'neptune', 'swanlab', or 'tensorboard'."
+                    "Logger type not found. Please choose 'wandb', 'neptune', or 'tensorboard'."
                 )
         else:
             self.writer = None

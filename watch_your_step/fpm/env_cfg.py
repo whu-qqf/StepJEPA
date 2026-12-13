@@ -385,17 +385,6 @@ class FpmLocomotionValidationEnvCfg(FpmEnvCfg_PLAY):
 
 
 @configclass
-class FpmFootPredValidationEnvCfg(FpmEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        self.scene.num_envs = 13 * 400
-        self.scene.env_spacing = 0.0
-        self.scene.terrain.terrain_generator = LOCOMOTION_VALIDATION_TERRAINS_CFG
-        self.scene.terrain.max_init_terrain_level = None
-        self.curriculum.terrain_levels = None
-
-
-@configclass
 class FpmCorridorValidationEnvCfg(FpmEnvCfg_PLAY):
     robots_per_variant: int = 48
     goal_distance: float = 4.0

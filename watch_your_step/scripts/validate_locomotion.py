@@ -11,15 +11,17 @@ parser.add_argument("--task", type=str, default="FPM-G1-Validate-Locomotion-v0")
 policy_args = parser.add_mutually_exclusive_group(required=True)
 policy_args.add_argument("--checkpoint", type=str)
 policy_args.add_argument("--hiking-onnx", type=str, help="Hiking deployment directory containing params and exported models.")
+parser.add_argument("--hiking-urdf", type=Path, help="G1 URDF used by the Hiking deployment.")
 parser.add_argument("--num_envs", type=int, default=None)
 parser.add_argument("--num_steps", type=int, default=1100)
 parser.add_argument("--save_results", action="store_true")
 parser.add_argument("--seed", type=int, default=None)
+parser.add_argument("--forward-biased", action="store_true",
+                    help="Use the paper's forward-biased command range instead of the official omnidirectional range.")
 parser.add_argument("--reset_xy_range", type=float, default=None,
                     help="Diagnostic only: override reset XY half-range; default preserves the benchmark.")
 parser.add_argument("--challenge-terrains", action="store_true")
 parser.add_argument("--traversal-output", type=str)
-parser.add_argument("--dreamer-map", type=Path, help="Replace the elevation readout while retaining the existing actor and direct depth encoder.")
 parser.add_argument("--single-gap", action="store_true")
 parser.add_argument("--sparse-platform-course", action="store_true")
 parser.add_argument("--closed-loop-student", type=Path)
@@ -45,7 +47,6 @@ import json
 import os
 from copy import deepcopy
 
-import yaml
 from collections import Counter
 
 import torch
@@ -67,6 +68,15 @@ def _summary(acc, fell, names):
 
 @hydra_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
 def main(env_cfg, agent_cfg):
+    if args_cli.forward_biased:
+        command = env_cfg.commands.base_velocity
+        command.heading_command = False
+        command.rel_standing_envs = 0.0
+        command.rel_turning_envs = 0.0
+        command.rel_heading_envs = 0.0
+        command.ranges.lin_vel_x = (0.0, 1.0)
+        command.ranges.lin_vel_y = (-0.2, 0.2)
+        command.ranges.ang_vel_z = (-1.0, 1.0)
     if args_cli.reset_xy_range is not None:
         if args_cli.reset_xy_range < 0:
             raise ValueError("--reset_xy_range must be nonnegative")
@@ -120,9 +130,14 @@ def main(env_cfg, agent_cfg):
             generator.difficulty_range = (0.0, 0.65)
 
     if args_cli.hiking_onnx:
+        if args_cli.hiking_urdf is None:
+            parser.error("--hiking-urdf is required with --hiking-onnx")
         from hiking_onnx import make_hiking_policy
 
-        env, policy, run_dir = make_hiking_policy(args_cli.task, env_cfg, args_cli.hiking_onnx, args_cli.device)
+        env, policy, run_dir = make_hiking_policy(
+            args_cli.task, env_cfg, args_cli.hiking_onnx, args_cli.device,
+            urdf_path=args_cli.hiking_urdf,
+        )
     elif args_cli.closed_loop_student:
         from fpm.guidewalk_policy import load_guidewalk_student
 
@@ -142,24 +157,9 @@ def main(env_cfg, agent_cfg):
         policy = student.act_inference
         run_dir = str(args_cli.validation_output.parent if args_cli.validation_output else args_cli.closed_loop_student.parent)
     else:
-        options = {}
-        metadata = Path(args_cli.checkpoint).resolve().parent / "params/elev_policy.yaml"
-        if metadata.is_file():
-            config = yaml.safe_load(metadata.read_text())
-            options = dict(elev_checkpoint=config["reconstruction_checkpoint"], elev_vision=config["vision"],
-                           fpm_source=str(Path(config["initial_policy_checkpoint"]).parent))
-        env, policy, run_dir = make_env_and_policy(args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device, **options)
-    if args_cli.dreamer_map:
-        from jepa_elevation.dreamer_model import DreamerHeightModel
-
-        dreamer = DreamerHeightModel(device=str(env.device)).to(env.device).eval()
-        checkpoint = torch.load(args_cli.dreamer_map, map_location=env.device, weights_only=True)
-        dreamer.load_state_dict(checkpoint["model"])
-        def replace_height(module, inputs, output):
-            depth, state = inputs[:2]
-            return {**output, "height": dreamer.reconstruct(depth, state)[..., -23:]}
-        env.reconstruction.model.register_forward_hook(replace_height)
-        env.cached = None
+        env, policy, run_dir = make_env_and_policy(
+            args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device
+        )
 
     if args_cli.traversal_output:
         evaluate_traversal(env, policy, terrain_names, args_cli.traversal_output)
@@ -259,6 +259,9 @@ def main(env_cfg, agent_cfg):
             "student_checkpoint": str(args_cli.closed_loop_student.resolve()) if args_cli.closed_loop_student else None,
             "student_mode": args_cli.closed_loop_mode,
             "depth_occlusion_percent": args_cli.depth_occlusion if args_cli.closed_loop_student else None,
+            "command_ranges": ("fixed traversal protocol" if args_cli.traversal_output else
+                               {"lin_vel_x": [0.0, 1.0], "lin_vel_y": [-0.2, 0.2],
+                                "ang_vel_z": [-1.0, 1.0]} if args_cli.forward_biased else "official"),
             "fpm": os.path.realpath(current_foot_model_path()) if current_foot_model_path() else None,
             "seed": env_cfg.seed,
             "single_gap": args_cli.single_gap,

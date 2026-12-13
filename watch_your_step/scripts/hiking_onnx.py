@@ -11,7 +11,7 @@ from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.utils.math import quat_apply_inverse
 
 from fpm.vecenv import FiniteRslRlVecEnvWrapper
-from jepa_elevation.hiking_camera import camera_cfg, delayed_observation
+from fpm.hiking_camera import camera_cfg, delayed_observation
 
 
 # Joint order from instinct_onboard/robot_cfgs.py (G1_29Dof_TorsoBase).
@@ -79,10 +79,9 @@ def make_hiking_policy(task, env_cfg, model_dir, device, *, render_mode=None, ev
     with (model_dir / "params/env.yaml").open() as stream:
         cfg = yaml.load(stream, Loader=HikingConfigLoader)
     robot_cfg = cfg["scene"]["robot"]
-    urdf = Path(urdf_path) if urdf_path is not None else Path(__file__).resolve().parents[2] / (
-        "superlocomotion/external/InstinctLab/source/instinctlab/instinctlab/"
-        "tasks/parkour/urdf/g1_29dof_torsoBase_popsicle_with_shoe.urdf"
-    )
+    if urdf_path is None:
+        raise ValueError("Provide the Hiking G1 URDF with urdf_path")
+    urdf = Path(urdf_path).expanduser().resolve()
     spawn = env_cfg.scene.robot.spawn
     env_cfg.scene.robot.spawn = sim_utils.UrdfFileCfg(
         asset_path=str(urdf), fix_base=False, merge_fixed_joints=True,
@@ -131,7 +130,7 @@ def make_hiking_policy(task, env_cfg, model_dir, device, *, render_mode=None, ev
     actor = ort.InferenceSession(str(model_dir / "exported/actor.onnx"), options,
                                  providers=["CPUExecutionProvider"])
     if evaluation_occlusion == 50:
-        from jepa_elevation.wmp_data import mask_random_half
+        from fpm.observation_history import mask_random_half
 
         generator = torch.Generator(device=env.device).manual_seed(611)
         visible = mask_random_half(

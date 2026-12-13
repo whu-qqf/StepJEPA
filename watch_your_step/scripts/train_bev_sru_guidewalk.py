@@ -16,8 +16,14 @@ parser.add_argument("--reconstructor", type=Path,
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--mode", choices=("elev_support", "elev_only", "depth8_only"), required=True)
 parser.add_argument("--num-envs", type=int, default=1024)
-parser.add_argument("--stage1-iterations", type=int, default=1500)
-parser.add_argument("--stage2-iterations", type=int, default=700)
+parser.add_argument("--stage1-iterations", type=int, default=2000)
+parser.add_argument("--stage2-iterations", type=int, default=1500)
+parser.add_argument("--stage1-batch-size", type=int, default=512)
+parser.add_argument("--stage2-bc-weight", type=float, default=2.0)
+parser.add_argument("--stage2-entropy-coef", type=float, default=.001)
+parser.add_argument("--stage2-learning-rate", type=float, default=5e-5)
+parser.add_argument("--stage2-action-std", type=float, default=.15)
+parser.add_argument("--stage2-action-std-max", type=float, default=.20)
 parser.add_argument("--smoke", action="store_true", help="Run five Stage 1 and five Stage 2 updates")
 parser.add_argument("--alignment-only", action="store_true", help="Run online geometry/reconstruction self-check only")
 parser.add_argument("--risk-enter", type=float, default=.8)
@@ -33,12 +39,15 @@ if not args.teacher.is_file():
     parser.error(f"Missing frozen WYS teacher checkpoint: {args.teacher}")
 if not (0 <= args.risk_release < args.risk_enter):
     parser.error("Require 0 <= risk-release < risk-enter")
+if args.stage1_batch_size <= 0 or args.stage2_action_std <= 0:
+    parser.error("Stage 1 batch size and Stage 2 action standard deviation must be positive")
+if args.stage2_action_std_max < args.stage2_action_std:
+    parser.error("Stage 2 action standard deviation cap must be at least its initial value")
 
 simulation_app = AppLauncher(args).app
 
 import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "jepa_elevation"))
 from isaaclab_tasks.utils import load_cfg_from_registry
 
 from common import make_env_and_policy
@@ -52,7 +61,8 @@ ROLLOUT_STEPS = 24
 GAMMA = .99
 LAMBDA = .95
 PPO_CLIP = .2
-BC_WEIGHT = .5
+BC_WEIGHT = args.stage2_bc_weight
+ENTROPY_COEF = args.stage2_entropy_coef
 
 
 def make_observations(student, critic):
@@ -71,7 +81,7 @@ def compute_gae(rewards, dones, values, last_value, gamma=GAMMA, lam=LAMBDA):
     return returns, returns - values
 
 
-def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, returns, batch_size=2048):
+def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, returns, batch_size):
     order = torch.randperm(len(student_obs), device=student_obs.device)
     bc_values, value_values = [], []
     for indices in order.split(batch_size):
@@ -116,7 +126,7 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 (clipped_value - returns[batch_ids]).square(),
             ).mean()
             bc_loss = (distribution.mean - teacher_actions[batch_ids]).square().mean()
-            loss = ppo_loss + value_loss - .005 * entropy + BC_WEIGHT * bc_loss
+            loss = ppo_loss + value_loss - ENTROPY_COEF * entropy + BC_WEIGHT * bc_loss
             if not torch.isfinite(loss):
                 raise RuntimeError("Non-finite Stage 2 loss")
             optimizer.zero_grad(set_to_none=True)
@@ -138,6 +148,14 @@ def main():
     cfg.seed = seed
     agent.seed = seed
     cfg.scene.num_envs = args.num_envs
+    command = cfg.commands.base_velocity
+    command.heading_command = False
+    command.rel_standing_envs = 0.0
+    command.rel_turning_envs = 0.0
+    command.rel_heading_envs = 0.0
+    command.ranges.lin_vel_x = (0.0, 1.0)
+    command.ranges.lin_vel_y = (-0.2, 0.2)
+    command.ranges.ang_vel_z = (-1.0, 1.0)
     terrain = deepcopy(TRAINING_TERRAINS_CFG)
     terrain.seed = seed
     cfg.scene.terrain.terrain_generator = terrain
@@ -165,12 +183,16 @@ def main():
         "corridor_wall_training": False,
         "strip_occlusion_probability": .5,
         "strip_area_fraction": .5,
+        "command_ranges": {"lin_vel_x": [0.0, 1.0], "lin_vel_y": [-0.2, 0.2],
+                           "ang_vel_z": [-1.0, 1.0], "heading_command": False},
         "stage1": {"name": "risk_takeover_DAgger_plus_critic_GAE", "risk_enter": args.risk_enter,
                    "risk_release": args.risk_release, "hold_steps": args.risk_hold_steps,
                    "release_steps": args.risk_release_steps, "student_fraction": args.risk_student_fraction,
-                   "learning_rate": 3e-4},
+                   "learning_rate": 3e-4, "minibatch_size": args.stage1_batch_size},
         "stage2": {"name": "GuideWalk_teacher_anchored_PPO", "bc_weight": BC_WEIGHT,
-                   "action_std_initial": .225, "learning_rate": 1e-4},
+                   "action_std_initial": args.stage2_action_std,
+                   "action_std_max": args.stage2_action_std_max,
+                   "entropy_coef": ENTROPY_COEF, "learning_rate": args.stage2_learning_rate},
     }, indent=2) + "\n")
 
     env, teacher, _ = make_env_and_policy(
@@ -303,7 +325,8 @@ def main():
                                                   for step in range(ROLLOUT_STEPS)]),
                                      data["last_value"])
             bc_loss, value_loss = update_stage1(policy, optimizer, flat_student, flat_critic,
-                                                flat_teacher, returns.flatten())
+                                                flat_teacher, returns.flatten(),
+                                                batch_size=args.stage1_batch_size)
             row = {"stage": 1, "iteration": iteration, "bc_loss": bc_loss,
                    "value_loss": value_loss, "mean_reward": data["mean_reward"],
                    "takeover_fraction": data["takeover_fraction"],
@@ -317,8 +340,8 @@ def main():
                     "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, args.output / "stage1_final.pt")
         stage2_model = torch.load(args.output / "stage1_final.pt", map_location=env.device, weights_only=True)
         policy.load_state_dict(stage2_model["model"], strict=True)
-        policy.log_std.data.fill_(math.log(.225))
-        optimizer = torch.optim.Adam(policy.parameters(), lr=1e-4)
+        policy.log_std.data.fill_(math.log(args.stage2_action_std))
+        optimizer = torch.optim.Adam(policy.parameters(), lr=args.stage2_learning_rate)
 
         for iteration in range(1, iterations_stage2 + 1):
             data = rollout(stage=2)
@@ -327,6 +350,9 @@ def main():
             metrics = update_stage2(policy, optimizer, flat("student"), flat("critic"),
                                     flat("actions"), flat("log_prob"), flat("values"),
                                     advantages.flatten(), returns.flatten(), flat("teacher"))
+            with torch.no_grad():
+                policy.log_std.clamp_(min=math.log(args.stage2_action_std),
+                                      max=math.log(args.stage2_action_std_max))
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
             row = {"stage": 2, "iteration": iteration, **metrics,
                    "mean_reward": data["mean_reward"], "mean_ep_len": mean_len,

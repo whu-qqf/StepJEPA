@@ -1,3 +1,0 @@
-# Additional dependency for the pinned official V-JEPA 2.1 modules.
-# Existing WYS environment supplies torch, torchvision, einops and other deps.
-timm==1.0.22
