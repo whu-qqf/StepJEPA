@@ -105,17 +105,30 @@ class GatedFPMStudent(GatedFootholdActorCritic):
 class WYSPatchStudent(ActorCritic):
     """Fuse a depth embedding with the original 102-dimensional WYS readout."""
 
-    def __init__(self, obs, obs_groups, num_actions, *, full_height=False, **kwargs):
+    def __init__(self, obs, obs_groups, num_actions, *, full_height=False, gate_mode="softmax", visual_frames=1, student_mode="gated", modality_dropout=0.0, **kwargs):
+        if gate_mode not in ("softmax", "sigmoid"):
+            raise ValueError(f"Unsupported gate mode: {gate_mode!r}")
         policy, = obs_groups["policy"]
+        if student_mode not in ("gated", "depth8_only", "elev_only", "dual_concat8"):
+            raise ValueError(f"Unsupported student mode: {student_mode!r}")
+        self.visual_cells = 0 if student_mode == "elev_only" else visual_frames * DEPTH_CELLS
         encoded = obs.copy()
-        encoded[policy] = obs[policy][..., DEPTH_CELLS:DEPTH_CELLS + 99 + 102]
+        state = obs[policy][..., self.visual_cells:self.visual_cells + 99]
+        encoded[policy] = torch.cat((state, state.new_zeros(*state.shape[:-1],
+                                                          204 if student_mode == "dual_concat8" else 102)), dim=-1)
         super().__init__(encoded, obs_groups, num_actions, **kwargs)
-        self.depth_encoder = nn.Sequential(
-            nn.Conv2d(1, 16, 3, stride=2, padding=1), nn.ELU(),
-            nn.Conv2d(16, 32, 3, stride=2, padding=1), nn.ELU(),
-            nn.Flatten(), nn.Linear(32 * 5 * 8, 102), nn.ELU(),
-        )
-        self.gate = nn.Linear(204, 2)
+        self.gate_mode = gate_mode
+        self.visual_frames = visual_frames
+        self.student_mode = student_mode
+        self.modality_dropout = modality_dropout
+        self.depth_encoder = None
+        if student_mode != "elev_only":
+            self.depth_encoder = nn.Sequential(
+                nn.Conv2d(visual_frames, 16, 3, stride=2, padding=1), nn.ELU(),
+                nn.Conv2d(16, 32, 3, stride=2, padding=1), nn.ELU(),
+                nn.Flatten(), nn.Linear(32 * 5 * 8, 102), nn.ELU(),
+            )
+        self.gate = nn.Linear(204, 2) if student_mode == "gated" else None
         self.full_height_encoder = None
         if full_height:
             self.full_height_encoder = nn.Sequential(
@@ -128,7 +141,11 @@ class WYSPatchStudent(ActorCritic):
 
     def get_actor_obs(self, obs):
         policy, = self.obs_groups["policy"]
-        sizes = (DEPTH_CELLS, 99, 102)
+        if self.student_mode == "depth8_only":
+            depth, state = obs[policy].split((self.visual_cells, 99), dim=-1)
+            visual = self.depth_encoder(depth.nan_to_num().reshape(-1, self.visual_frames, DEPTH_ROWS, DEPTH_COLUMNS))
+            return torch.cat((state, visual), dim=-1)
+        sizes = (self.visual_cells, 99, 102)
         if self.full_height_encoder is not None:
             sizes += (MAP_CELLS,)
         depth, state, footholds, *maps = obs[policy].split(sizes, dim=-1)
@@ -146,14 +163,26 @@ class WYSPatchStudent(ActorCritic):
             context = self.full_height_encoder(grid_input)
             footholds = footholds + torch.where(grid_coverage[:, None] > 0, context, 0)
             coverage = torch.maximum(coverage, grid_coverage)
-        visual = self.depth_encoder(depth.reshape(-1, 1, DEPTH_ROWS, DEPTH_COLUMNS))
+        if self.student_mode == "elev_only":
+            return torch.cat((state, footholds), dim=-1)
+        visual = self.depth_encoder(depth.reshape(-1, self.visual_frames, DEPTH_ROWS, DEPTH_COLUMNS))
         visual = torch.where(depth_ok[:, None], visual, 0)
+        if self.student_mode == "dual_concat8":
+            if self.training and self.modality_dropout:
+                draw = torch.rand((len(visual),), device=visual.device)
+                visual = visual.masked_fill((draw < self.modality_dropout)[:, None], 0)
+                footholds = footholds.masked_fill(((draw >= self.modality_dropout) & (draw < 2 * self.modality_dropout))[:, None], 0)
+            return torch.cat((state, visual, footholds), dim=-1)
         reliability = torch.stack((depth_ok.to(coverage.dtype), coverage), dim=-1)
         logits = self.gate(torch.cat((visual, footholds), dim=-1))
-        logits = logits + reliability.clamp_min(torch.finfo(logits.dtype).tiny).log()
-        available = reliability > 0
-        weights = logits.masked_fill(~available, torch.finfo(logits.dtype).min).softmax(-1) * available
-        return torch.cat((state, weights[:, :1] * visual + weights[:, 1:] * footholds), dim=-1)
+        if self.gate_mode == "sigmoid":
+            weights = torch.sigmoid(logits) * reliability
+        else:
+            logits = logits + reliability.clamp_min(torch.finfo(logits.dtype).tiny).log()
+            available = reliability > 0
+            weights = logits.masked_fill(~available, torch.finfo(logits.dtype).min).softmax(-1) * available
+        fused = weights[:, :1] * visual + weights[:, 1:] * footholds
+        return torch.cat((state, fused), dim=-1)
 
 
 class FootholdPPO(PPO):

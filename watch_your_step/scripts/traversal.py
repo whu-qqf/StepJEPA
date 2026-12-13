@@ -18,7 +18,7 @@ def route_coordinates(env, values):
     return torch.tensor(values, device=env.device)[env.scene.terrain.terrain_types]
 
 
-def reset_at_route_start(env, env_ids):
+def reset_at_route_start(env, env_ids, root_height_m=None, sample_footprint=False):
     robot = env.scene["robot"]
     root = robot.data.default_root_state[env_ids].clone()
     start = env.scene.env_origins[env_ids].clone()
@@ -31,7 +31,23 @@ def reset_at_route_start(env, env_ids):
     hit, _, _, _ = raycast_mesh(start, directions, mesh)
     if not torch.isfinite(hit).all():
         raise RuntimeError("A traversal start has no ground surface")
+    if root_height_m is not None:
+        root[:, 2] = root_height_m
     root[:, :3] += hit
+    if sample_footprint:
+        # Sample each sole footprint as well as the center ray used for XY.
+        x = start.new_tensor((-0.08, -0.03, 0.02, 0.07, 0.12))
+        y = start.new_tensor((-0.155, -0.12, -0.085, 0.085, 0.12, 0.155))
+        xy = torch.cartesian_prod(x, y)
+        rays = start[:, None].expand(-1, len(xy), -1).clone()
+        rays[..., :2] += xy
+        samples, _, _, _ = raycast_mesh(
+            rays.reshape(-1, 3), directions[:, None].expand_as(rays).reshape(-1, 3), mesh
+        )
+        heights = samples[:, 2].reshape(len(env_ids), -1)
+        support_z = heights.masked_fill(~heights.isfinite(), -torch.inf).amax(dim=1)
+        root[:, 2] += (support_z - hit[:, 2]).clamp_min(0)
+
     robot.write_root_pose_to_sim(root[:, :7], env_ids=env_ids)
     robot.write_root_velocity_to_sim(root[:, 7:], env_ids=env_ids)
 
@@ -74,14 +90,14 @@ def reached_route_goal(env):
     return delta.norm(dim=1) <= 0.4
 
 
-def configure_traversal(cfg):
+def configure_traversal(cfg, root_height_m=None, sample_footprint=False):
     generator = cfg.scene.terrain.terrain_generator
     generator.size = (8.0, 8.0)
     generator.num_rows = 4
     generator.seed = 611
     generator.difficulty_range = (0.15, 0.55)
     cfg.events.reset_base.func = reset_at_route_start
-    cfg.events.reset_base.params = {}
+    cfg.events.reset_base.params = {"root_height_m": root_height_m, "sample_footprint": sample_footprint}
     cfg.events.reset_robot_joints.params["velocity_range"] = (0.0, 0.0)
     cfg.terminations.route_goal = TerminationTermCfg(func=reached_route_goal)
     cfg.episode_length_s = 15.0

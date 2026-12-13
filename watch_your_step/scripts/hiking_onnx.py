@@ -144,6 +144,9 @@ def make_hiking_policy(task, env_cfg, model_dir, device, *, render_mode=None, ev
         depth = depth_term(env.unwrapped, **params).reshape(-1, 8, 18, 32)
         if evaluation_occlusion == 50:
             depth = depth.masked_fill(~visible, 0)
+        depth_filter = getattr(policy, "evaluation_depth_filter", None)
+        if depth_filter is not None:
+            depth = depth_filter(depth, env.unwrapped.episode_length_buf)
         depth = depth.cpu().numpy()
         state = obs["policy"].cpu().numpy()
         prefix, joint_pos, joint_vel, last_action = np.split(state, [72, 304, 536], axis=1)

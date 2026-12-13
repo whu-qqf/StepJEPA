@@ -22,6 +22,12 @@ parser.add_argument("--traversal-output", type=str)
 parser.add_argument("--dreamer-map", type=Path, help="Replace the elevation readout while retaining the existing actor and direct depth encoder.")
 parser.add_argument("--single-gap", action="store_true")
 parser.add_argument("--sparse-platform-course", action="store_true")
+parser.add_argument("--closed-loop-student", type=Path)
+parser.add_argument("--closed-loop-mode", choices=("elev_support", "elev_only", "depth8_only"))
+parser.add_argument("--bev-checkpoint", type=Path,
+                    help="Frozen BEV-SRU checkpoint required for elevation-based closed-loop students.")
+parser.add_argument("--depth-occlusion", type=int, choices=(0, 50), default=0)
+parser.add_argument("--validation-output", type=Path)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 if (args_cli.single_gap or args_cli.traversal_output) and not args_cli.challenge_terrains:
@@ -30,6 +36,8 @@ if args_cli.sparse_platform_course and not args_cli.traversal_output:
     parser.error("--sparse-platform-course requires --traversal-output")
 if args_cli.single_gap and args_cli.traversal_output:
     parser.error("Fixed traversal uses the WYS pit route with two crossings")
+if bool(args_cli.closed_loop_student) != bool(args_cli.closed_loop_mode):
+    parser.error("--closed-loop-student and --closed-loop-mode must be supplied together")
 sys.argv = [sys.argv[0]] + hydra_args
 simulation_app = AppLauncher(args_cli).app
 
@@ -115,6 +123,24 @@ def main(env_cfg, agent_cfg):
         from hiking_onnx import make_hiking_policy
 
         env, policy, run_dir = make_hiking_policy(args_cli.task, env_cfg, args_cli.hiking_onnx, args_cli.device)
+    elif args_cli.closed_loop_student:
+        from fpm.guidewalk_policy import load_guidewalk_student
+
+        mode = args_cli.closed_loop_mode
+        if mode != "depth8_only" and args_cli.bev_checkpoint is None:
+            parser.error("--bev-checkpoint is required for elevation-based closed-loop students")
+        bev_checkpoint = str(args_cli.bev_checkpoint) if args_cli.bev_checkpoint else None
+        env, _, run_dir = make_env_and_policy(
+            args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device,
+            bev_checkpoint=bev_checkpoint, closed_loop_mode=mode,
+        )
+        env.evaluation_occlusion = args_cli.depth_occlusion
+        env.cached = None
+        obs, _ = env.reset()
+        student = load_guidewalk_student(mode, args_cli.closed_loop_student, obs,
+                                         env.num_actions, env.device)
+        policy = student.act_inference
+        run_dir = str(args_cli.validation_output.parent if args_cli.validation_output else args_cli.closed_loop_student.parent)
     else:
         options = {}
         metadata = Path(args_cli.checkpoint).resolve().parent / "params/elev_policy.yaml"
@@ -193,7 +219,7 @@ def main(env_cfg, agent_cfg):
         s, f, k = _summary(acc, fell, [t])
         print(f"{name:<24}{categories[name]:<7}{s:>10.1f}{f:>9.1f}{k:>7}")
     groups = {"challenge": list(terrain_names)} if args_cli.challenge_terrains else {
-        "train (incl. flat)": [t for t, nm in terrain_names.items() if categories[nm] != "ood"],
+        "train": [t for t, nm in terrain_names.items() if categories[nm] == "train"],
         "ood": [t for t, nm in terrain_names.items() if categories[nm] == "ood"],
         "sparse": [t for t, nm in terrain_names.items() if nm in SPARSE_TERRAINS],
         "all": list(terrain_names),
@@ -207,7 +233,8 @@ def main(env_cfg, agent_cfg):
         stem = "challenge_validation" if args_cli.challenge_terrains else "locomotion_validation"
         if args_cli.single_gap:
             stem += "_single_gap"
-        path = os.path.join(run_dir, stem + ".pt")
+        path = (args_cli.validation_output if args_cli.validation_output else Path(run_dir) / (stem + ".pt"))
+        path.parent.mkdir(parents=True, exist_ok=True)
         torch.save({"success": acc, "fell": fell, "terrain_names": terrain_names}, path)
         print(f"[INFO] saved {path}")
         from fpm.mdp import current_foot_model_path
@@ -229,6 +256,9 @@ def main(env_cfg, agent_cfg):
 
         report = {
             "checkpoint": os.path.realpath(args_cli.checkpoint or args_cli.hiking_onnx),
+            "student_checkpoint": str(args_cli.closed_loop_student.resolve()) if args_cli.closed_loop_student else None,
+            "student_mode": args_cli.closed_loop_mode,
+            "depth_occlusion_percent": args_cli.depth_occlusion if args_cli.closed_loop_student else None,
             "fpm": os.path.realpath(current_foot_model_path()) if current_foot_model_path() else None,
             "seed": env_cfg.seed,
             "single_gap": args_cli.single_gap,
@@ -248,7 +278,9 @@ def main(env_cfg, agent_cfg):
             "Exclusion counts can overlap. Fall/timeout classification uses the original duration heuristic. "
             "Unfinished episodes are not scored; short rollouts can censor surviving episodes.",
         }
-        path = os.path.join(run_dir, stem + ".json")
+        path = (args_cli.validation_output.with_suffix(".json") if args_cli.validation_output
+                else Path(run_dir) / (stem + ".json"))
+        path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w") as stream:
             json.dump(report, stream, indent=2, allow_nan=False)
         print(f"[INFO] saved {path}")

@@ -2,20 +2,32 @@
 
 import argparse
 import sys
+import json
+from pathlib import Path
 
 from isaaclab.app import AppLauncher
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--task", type=str, default="FPM-G1-Validate-Corridor-v0")
 parser.add_argument("--checkpoint", type=str, required=True)
+parser.add_argument("--distilled", type=Path)
+parser.add_argument("--output", type=Path)
 parser.add_argument("--rounds", type=int, default=4, help="Episodes per robot.")
+parser.add_argument("--num_envs", type=int, default=None)
+parser.add_argument("--seed", type=int, default=611)
 parser.add_argument("--save_results", action="store_true")
+parser.add_argument("--closed-loop-student", type=Path)
+parser.add_argument("--closed-loop-mode", choices=("elev_support", "elev_only", "depth8_only"))
+parser.add_argument("--bev-checkpoint", type=Path,
+                    help="Frozen BEV-SRU checkpoint required for elevation-based closed-loop students.")
+parser.add_argument("--depth-occlusion", type=int, choices=(0, 50), default=0)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
+if bool(args_cli.closed_loop_student) != bool(args_cli.closed_loop_mode):
+    parser.error("--closed-loop-student and --closed-loop-mode must be supplied together")
 sys.argv = [sys.argv[0]] + hydra_args
 simulation_app = AppLauncher(args_cli).app
 
-import os
 
 import numpy as np
 import torch
@@ -29,14 +41,58 @@ from fpm.terrains import CORRIDOR_FLOOR_CATEGORY, CORRIDOR_FLOORS, CORRIDOR_TERR
 @hydra_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
 def main(env_cfg, agent_cfg):
     goal = env_cfg.terminations.reached_goal.params["distance"]
-    env, policy, run_dir = make_env_and_policy(args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device)
+    if args_cli.num_envs is not None:
+        env_cfg.scene.num_envs = args_cli.num_envs
+    env_cfg.seed = args_cli.seed
+    agent_cfg.seed = args_cli.seed
+    if args_cli.closed_loop_student:
+        from fpm.guidewalk_policy import load_guidewalk_student
+
+        mode = args_cli.closed_loop_mode
+        if mode != "depth8_only" and args_cli.bev_checkpoint is None:
+            parser.error("--bev-checkpoint is required for elevation-based closed-loop students")
+        bev_checkpoint = str(args_cli.bev_checkpoint) if args_cli.bev_checkpoint else None
+        env, _, _ = make_env_and_policy(
+            args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device,
+            bev_checkpoint=bev_checkpoint, closed_loop_mode=mode,
+        )
+        env.evaluation_occlusion = args_cli.depth_occlusion
+        env.cached = None
+        obs, _ = env.reset()
+        student = load_guidewalk_student(mode, args_cli.closed_loop_student, obs,
+                                         env.num_actions, env.device)
+        policy = student.act_inference
+        run_dir = str(args_cli.output.parent if args_cli.output else args_cli.closed_loop_student.parent)
+    elif args_cli.distilled is None:
+        env, policy, run_dir = make_env_and_policy(args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device)
+    else:
+        from fpm.foothold_policy import WYSPatchStudent
+
+        config = json.loads((args_cli.distilled / "config.json").read_text())
+        mode = config.get("student_mode", "gated")
+        frames = config.get("visual_frames", 1)
+        iteration = config["iterations"]
+        reconstructor = None if mode == "depth8_only" else str(args_cli.distilled / f"reconstructor_{iteration}.pt")
+        env, _, _ = make_env_and_policy(
+            args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device,
+            elev_checkpoint=reconstructor, distillation=True, gated_fpm=True,
+            wys_patches=True, full_height=config["full_height"], visual_frames=frames, student_mode=mode,
+        )
+        env.evaluation_occlusion = 0
+        student = WYSPatchStudent(
+            env.get_observations(), {"policy": ["student"], "critic": ["critic"]}, env.num_actions,
+            actor_hidden_dims=[512, 256, 128], full_height=config["full_height"],
+            gate_mode=config.get("gate_mode", "softmax"), visual_frames=frames, student_mode=mode,
+        ).to(env.device)
+        checkpoint = args_cli.distilled / f"student_{iteration}.pt"
+        student.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True)["model"])
+        policy = student.eval().act_inference
+        run_dir = args_cli.distilled
     u = env.unwrapped
     dev, n = u.device, u.num_envs
     terrain = u.scene.terrain
     n_types = len(CORRIDOR_TERRAIN_NAMES)
-    per_type = n // n_types
-
-    variant = torch.arange(n, device=dev) // per_type
+    variant = torch.arange(n, device=dev) * n_types // n
     terrain.terrain_types = variant.long()
     terrain.terrain_levels = torch.zeros_like(variant).long()
     terrain.env_origins[:] = terrain.terrain_origins[terrain.terrain_levels, terrain.terrain_types]
@@ -96,8 +152,15 @@ def main(env_cfg, agent_cfg):
     print(f"{'[all]':<26}" + "{:>10.1f}{:>10.1f}{:>8.1f}{:>6}".format(*summary["all"]))
 
     if args_cli.save_results:
-        path = os.path.join(run_dir, "corridor_validation.pt")
-        torch.save({"records": R, "summary": summary, "terrain_names": CORRIDOR_TERRAIN_NAMES}, path)
+        path = args_cli.output or Path(run_dir) / "corridor_validation.pt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({"records": R, "summary": summary, "terrain_names": CORRIDOR_TERRAIN_NAMES,
+                    "teacher_checkpoint": str(Path(args_cli.checkpoint).resolve()),
+                    "student_checkpoint": str(args_cli.closed_loop_student.resolve())
+                    if args_cli.closed_loop_student else None,
+                    "student_mode": args_cli.closed_loop_mode,
+                    "depth_occlusion_percent": args_cli.depth_occlusion
+                    if args_cli.closed_loop_student else None}, path)
         print(f"[INFO] saved {path}")
     env.close()
 

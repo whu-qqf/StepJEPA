@@ -7,12 +7,15 @@ from isaaclab.app import AppLauncher
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--teacher", required=True)
-parser.add_argument("--reconstructor", required=True)
+parser.add_argument("--reconstructor")
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--num-envs", type=int, default=256)
 parser.add_argument("--iterations", type=int, default=120)
 AppLauncher.add_app_launcher_args(parser)
 parser.add_argument("--gated-fpm", action="store_true")
+parser.add_argument("--gate-mode", choices=("softmax", "sigmoid"), default="softmax")
+parser.add_argument("--visual-frames", type=int, choices=(1, 8), default=1)
+parser.add_argument("--student-mode", choices=("gated", "depth8_only", "elev_only", "dual_concat8"), default="gated")
 parser.add_argument("--adaptive-takeover", action="store_true")
 parser.add_argument("--initialize-student", type=Path)
 parser.add_argument("--finetune-reconstructor", action="store_true")
@@ -26,7 +29,19 @@ parser.add_argument("--risk-release", type=float, default=0.35)
 parser.add_argument("--risk-hold-steps", type=int, default=8)
 parser.add_argument("--risk-release-steps", type=int, default=4)
 parser.add_argument("--risk-student-fraction", type=float, default=0.2)
+parser.add_argument("--modality-dropout", type=float, default=0.0)
 args = parser.parse_args()
+if args.student_mode != "gated":
+    args.gated_fpm = True
+    args.visual_frames = 8
+if args.student_mode == "depth8_only" and (args.reconstructor or args.finetune_reconstructor):
+    parser.error("depth8_only does not use a reconstructor")
+if args.student_mode != "gated" and args.full_height:
+    parser.error("--full-height requires the gated student mode")
+if args.student_mode in ("elev_only", "dual_concat8") and not args.reconstructor:
+    parser.error(f"--reconstructor is required for {args.student_mode}")
+if args.student_mode == "gated" and not args.reconstructor:
+    parser.error("--reconstructor is required for gated training")
 if args.risk_takeover:
     if not args.terrain_takeover or args.teacher_decay_rounds is not None or args.resume_terrain_course:
         parser.error("--risk-takeover requires --terrain-takeover and a fresh schedule without --teacher-decay-rounds")
@@ -111,9 +126,10 @@ if args.resume_terrain_course:
 
 args.output.mkdir(parents=True, exist_ok=False)
 (args.output / "config.json").write_text(json.dumps({
-    "teacher": str(Path(args.teacher).resolve()), "reconstructor": str(Path(args.reconstructor).resolve()),
+    "teacher": str(Path(args.teacher).resolve()), "reconstructor": str(Path(args.reconstructor).resolve()) if args.reconstructor else None,
     "terrains": terrain_keys, "num_envs": args.num_envs, "iterations": args.iterations,
-    "seed": cfg.seed, "gated_fpm": args.gated_fpm,
+    "seed": cfg.seed, "gated_fpm": args.gated_fpm, "gate_mode": args.gate_mode, "visual_frames": args.visual_frames,
+    "depth_history_frames": 8, "student_mode": args.student_mode, "modality_dropout": args.modality_dropout,
     "finetune_reconstructor": args.finetune_reconstructor,
     "start_iteration": start_iteration,
     "teacher_decay_rounds": args.teacher_decay_rounds,
@@ -130,12 +146,15 @@ args.output.mkdir(parents=True, exist_ok=False)
                      consecutive_passes=2, decrement=.10, initial=.50) if args.adaptive_takeover else None,
 }, indent=2))
 env, teacher, _ = make_env_and_policy(
-    task, cfg, agent, args.teacher, args.device, elev_checkpoint=args.reconstructor, distillation=True, gated_fpm=args.gated_fpm, wys_patches=args.gated_fpm, full_height=args.full_height,
+    task, cfg, agent, args.teacher, args.device, elev_checkpoint=args.reconstructor, distillation=True, gated_fpm=args.gated_fpm, wys_patches=args.gated_fpm, full_height=args.full_height, visual_frames=args.visual_frames, student_mode=args.student_mode,
 )
 try:
     obs = env.get_observations()
     student_class = WYSPatchStudent if args.gated_fpm else VisualLocalMapActorCritic
     student_options = {"full_height": True} if args.full_height else {}
+    if args.gated_fpm:
+        student_options.update(gate_mode=args.gate_mode, visual_frames=args.visual_frames,
+                               student_mode=args.student_mode, modality_dropout=args.modality_dropout)
     student = student_class(obs, {"policy": ["student"], "critic": ["critic"]},
                                         env.num_actions, actor_hidden_dims=[512, 256, 128], **student_options).to(env.device)
     added_encoder = False
@@ -289,6 +308,7 @@ try:
         history.append(row)
         print(row, flush=True)
         if args.terrain_takeover and (iteration % 50 == 0 or iteration == args.iterations):
+            student.eval()
             route_rates = []
             for occlusion in (0, 50):
                 env.evaluation_occlusion = occlusion
@@ -296,6 +316,7 @@ try:
                 traversal.evaluate_traversal(env, student.act_inference, terrain_names, report)
                 rows = json.loads(report.read_text())["terrains"]
                 route_rates.append([rows[key]["success"] / rows[key]["total"] for key in terrain_keys])
+            student.train()
             env.evaluation_occlusion = None
             obs, _ = env.reset()
             if intervention is not None:
@@ -320,7 +341,7 @@ try:
                 error_sum = torch.zeros((), device=env.device)
                 samples = torch.zeros((), device=env.device)
                 for _ in range(200):
-                    state = obs["student"][:, 576:675]
+                    state = obs["student"][:, student.visual_cells:student.visual_cells + 99]
                     error = (state[:, :2] - state[:, -3:-1]).norm(dim=1)
                     error_sum += error[alive].sum()
                     samples += alive.sum()

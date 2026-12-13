@@ -7,6 +7,11 @@ __pycache__/
 *.onnx
 *.npz
 *.log
+*.aux
+*.fdb_latexmk
+*.fls
+*.out
+*.xdv
 logs/
 outputs/
 experiments/

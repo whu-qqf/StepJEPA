@@ -12,7 +12,7 @@ from fpm.foot_pred import latest_foot_model
 from fpm.vecenv import FiniteRslRlVecEnvWrapper
 
 
-def make_env_and_policy(task: str, env_cfg, agent_cfg, checkpoint: str, device: str | None = None, *, render_mode=None, elev_checkpoint=None, elev_vision=False, fpm_source=None, distillation=False, gated_fpm=False, wys_patches=False, full_height=False):
+def make_env_and_policy(task: str, env_cfg, agent_cfg, checkpoint: str, device: str | None = None, *, render_mode=None, elev_checkpoint=None, elev_vision=False, fpm_source=None, distillation=False, gated_fpm=False, wys_patches=False, full_height=False, visual_frames=1, student_mode="gated", bev_checkpoint=None, closed_loop_mode=None):
     run_dir = os.path.dirname(os.path.abspath(checkpoint))
     env_cfg.log_dir = run_dir
     env_cfg.load_run_dir = fpm_source or run_dir
@@ -43,7 +43,7 @@ def make_env_and_policy(task: str, env_cfg, agent_cfg, checkpoint: str, device: 
     print(f"[INFO] policy {checkpoint}\n[INFO] FPM {latest_foot_model(run_dir)}")
     wrapper = FiniteRslRlVecEnvWrapper
     options = {}
-    if elev_checkpoint:
+    if elev_checkpoint or gated_fpm or bev_checkpoint or closed_loop_mode:
         from fpm.elev_policy import ElevPolicyEnv
         from jepa_elevation.hiking_camera import camera_cfg
 
@@ -54,7 +54,10 @@ def make_env_and_policy(task: str, env_cfg, agent_cfg, checkpoint: str, device: 
             group.foothold_scan.params.update(train_fpm=False, force_model=True)
         agent_cfg.algorithm.symmetry_cfg = None
         wrapper = ElevPolicyEnv
-        options = dict(checkpoint=elev_checkpoint, vision=elev_vision, distillation=distillation, gated_fpm=gated_fpm, wys_patches=wys_patches, full_height=full_height)
+        options = dict(checkpoint=elev_checkpoint, vision=elev_vision, distillation=distillation,
+                       gated_fpm=gated_fpm, wys_patches=wys_patches, full_height=full_height,
+                       visual_frames=visual_frames, student_mode=student_mode,
+                       bev_checkpoint=bev_checkpoint, closed_loop_mode=closed_loop_mode)
     env = wrapper(gym.make(task, cfg=env_cfg, render_mode=render_mode), clip_actions=agent_cfg.clip_actions, **options)
     train_cfg = agent_cfg.to_dict()
     if elev_vision:

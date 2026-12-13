@@ -109,6 +109,8 @@ def plot_example(out, sample):
 def main():
     profile = json.loads(PROFILE.read_text())
     cfg = FpmEnvCfg_PLAY()
+    if args.headless:
+        cfg.commands.base_velocity.debug_vis = False
     if args.episode_length_s is not None:
         if args.episode_length_s <= 0:
             raise ValueError("episode_length_s must be positive")

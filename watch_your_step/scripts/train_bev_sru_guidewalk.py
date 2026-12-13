@@ -1,0 +1,349 @@
+"""Two-stage GuideWalk distillation and PPO adaptation for frozen BEV-SRU students."""
+
+import argparse
+import json
+import math
+import sys
+from copy import deepcopy
+from pathlib import Path
+
+from isaaclab.app import AppLauncher
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--teacher", type=Path, required=True)
+parser.add_argument("--reconstructor", type=Path,
+                    help="Frozen BEV-SRU checkpoint. Required except in depth8_only mode.")
+parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--mode", choices=("elev_support", "elev_only", "depth8_only"), required=True)
+parser.add_argument("--num-envs", type=int, default=1024)
+parser.add_argument("--stage1-iterations", type=int, default=1500)
+parser.add_argument("--stage2-iterations", type=int, default=700)
+parser.add_argument("--smoke", action="store_true", help="Run five Stage 1 and five Stage 2 updates")
+parser.add_argument("--alignment-only", action="store_true", help="Run online geometry/reconstruction self-check only")
+parser.add_argument("--risk-enter", type=float, default=.8)
+parser.add_argument("--risk-release", type=float, default=.35)
+parser.add_argument("--risk-hold-steps", type=int, default=8)
+parser.add_argument("--risk-release-steps", type=int, default=4)
+parser.add_argument("--risk-student-fraction", type=float, default=.2)
+AppLauncher.add_app_launcher_args(parser)
+args = parser.parse_args()
+if args.mode != "depth8_only" and (args.reconstructor is None or not args.reconstructor.is_file()):
+    parser.error(f"Missing frozen BEV-SRU checkpoint: {args.reconstructor}")
+if not args.teacher.is_file():
+    parser.error(f"Missing frozen WYS teacher checkpoint: {args.teacher}")
+if not (0 <= args.risk_release < args.risk_enter):
+    parser.error("Require 0 <= risk-release < risk-enter")
+
+simulation_app = AppLauncher(args).app
+
+import torch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "jepa_elevation"))
+from isaaclab_tasks.utils import load_cfg_from_registry
+
+from common import make_env_and_policy
+from fpm.guidewalk_policy import GuideWalkActorCritic
+from fpm.teacher_takeover import TeacherTakeover
+from fpm.terrains import TRAINING_TERRAINS_CFG
+
+
+TASK = "FPM-G1-Play-v0"
+ROLLOUT_STEPS = 24
+GAMMA = .99
+LAMBDA = .95
+PPO_CLIP = .2
+BC_WEIGHT = .5
+
+
+def make_observations(student, critic):
+    return {"student": student, "critic": critic}
+
+
+def compute_gae(rewards, dones, values, last_value, gamma=GAMMA, lam=LAMBDA):
+    advantage = torch.zeros_like(last_value)
+    returns = torch.empty_like(values)
+    for step in reversed(range(len(rewards))):
+        next_value = last_value if step == len(rewards) - 1 else values[step + 1]
+        alive = 1.0 - dones[step].float()
+        delta = rewards[step] + gamma * next_value * alive - values[step]
+        advantage = delta + gamma * lam * alive * advantage
+        returns[step] = advantage + values[step]
+    return returns, returns - values
+
+
+def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, returns, batch_size=2048):
+    order = torch.randperm(len(student_obs), device=student_obs.device)
+    bc_values, value_values = [], []
+    for indices in order.split(batch_size):
+        obs = make_observations(student_obs[indices], critic_obs[indices])
+        prediction = policy.mean(obs)
+        value = policy.value(obs).squeeze(-1)
+        bc_loss = (prediction - teacher_actions[indices]).square().mean()
+        value_loss = (value - returns[indices]).square().mean()
+        loss = bc_loss + value_loss
+        if not torch.isfinite(loss):
+            raise RuntimeError("Non-finite Stage 1 loss")
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0, error_if_nonfinite=True)
+        optimizer.step()
+        bc_values.append(bc_loss.detach())
+        value_values.append(value_loss.detach())
+    return torch.stack(bc_values).mean().item(), torch.stack(value_values).mean().item()
+
+
+def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_prob,
+                  old_values, advantages, returns, teacher_actions, epochs=5, mini_batches=4):
+    advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + 1e-8)
+    batch_count = len(student_obs)
+    batch_size = batch_count // mini_batches
+    totals = {key: [] for key in ("ppo_loss", "bc_loss", "value_loss")}
+    for _ in range(epochs):
+        indices = torch.randperm(batch_count, device=student_obs.device)[:batch_size * mini_batches]
+        for batch_ids in indices.split(batch_size):
+            obs = make_observations(student_obs[batch_ids], critic_obs[batch_ids])
+            distribution = policy.distribution(obs)
+            log_prob = distribution.log_prob(actions[batch_ids]).sum(-1)
+            entropy = distribution.entropy().sum(-1).mean()
+            ratio = (log_prob - old_log_prob[batch_ids]).exp()
+            surrogate = -advantages[batch_ids] * ratio
+            clipped = -advantages[batch_ids] * ratio.clamp(1 - PPO_CLIP, 1 + PPO_CLIP)
+            ppo_loss = torch.maximum(surrogate, clipped).mean()
+            value = policy.value(obs).squeeze(-1)
+            clipped_value = old_values[batch_ids] + (value - old_values[batch_ids]).clamp(-PPO_CLIP, PPO_CLIP)
+            value_loss = torch.maximum(
+                (value - returns[batch_ids]).square(),
+                (clipped_value - returns[batch_ids]).square(),
+            ).mean()
+            bc_loss = (distribution.mean - teacher_actions[batch_ids]).square().mean()
+            loss = ppo_loss + value_loss - .005 * entropy + BC_WEIGHT * bc_loss
+            if not torch.isfinite(loss):
+                raise RuntimeError("Non-finite Stage 2 loss")
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0, error_if_nonfinite=True)
+            optimizer.step()
+            totals["ppo_loss"].append(ppo_loss.detach())
+            totals["bc_loss"].append(bc_loss.detach())
+            totals["value_loss"].append(value_loss.detach())
+    return {key: torch.stack(value).mean().item() for key, value in totals.items()}
+
+
+def main():
+    torch.set_num_threads(4)
+    seed = 411
+    torch.manual_seed(seed)
+    cfg = load_cfg_from_registry(TASK, "env_cfg_entry_point")
+    agent = load_cfg_from_registry(TASK, "rsl_rl_cfg_entry_point")
+    cfg.seed = seed
+    agent.seed = seed
+    cfg.scene.num_envs = args.num_envs
+    terrain = deepcopy(TRAINING_TERRAINS_CFG)
+    terrain.seed = seed
+    cfg.scene.terrain.terrain_generator = terrain
+    terrain_names = list(terrain.sub_terrains)
+    if len(terrain_names) != 9 or any(name.startswith("ood_") for name in terrain_names):
+        raise RuntimeError(f"Unexpected training terrain set: {terrain_names}")
+    iterations_stage1 = 5 if args.smoke else args.stage1_iterations
+    iterations_stage2 = 5 if args.smoke else args.stage2_iterations
+    args.output.mkdir(parents=True, exist_ok=False)
+    (args.output / "config.json").write_text(json.dumps({
+        "task": TASK,
+        "mode": args.mode,
+        "teacher": str(args.teacher.resolve()),
+        "teacher_frozen": True,
+        "reconstructor": str(args.reconstructor.resolve()) if args.mode != "depth8_only" else None,
+        "reconstructor_frozen": args.mode != "depth8_only",
+        "num_envs": args.num_envs,
+        "stage1_iterations": iterations_stage1,
+        "stage2_iterations": iterations_stage2,
+        "rollout_steps_per_env": ROLLOUT_STEPS,
+        "seed": seed,
+        "terrain_names": terrain_names,
+        "training_terrain_registry": "fpm.terrains.TRAINING_TERRAINS_CFG",
+        "ood_terrain_training": False,
+        "corridor_wall_training": False,
+        "strip_occlusion_probability": .5,
+        "strip_area_fraction": .5,
+        "stage1": {"name": "risk_takeover_DAgger_plus_critic_GAE", "risk_enter": args.risk_enter,
+                   "risk_release": args.risk_release, "hold_steps": args.risk_hold_steps,
+                   "release_steps": args.risk_release_steps, "student_fraction": args.risk_student_fraction,
+                   "learning_rate": 3e-4},
+        "stage2": {"name": "GuideWalk_teacher_anchored_PPO", "bc_weight": BC_WEIGHT,
+                   "action_std_initial": .225, "learning_rate": 1e-4},
+    }, indent=2) + "\n")
+
+    env, teacher, _ = make_env_and_policy(
+        TASK, cfg, agent, str(args.teacher), args.device,
+        bev_checkpoint=str(args.reconstructor) if args.mode != "depth8_only" else None,
+        closed_loop_mode=args.mode,
+    )
+    try:
+        obs = env.get_observations()
+        if "student" not in obs or "critic" not in obs:
+            raise RuntimeError("Expected online student and privileged critic observations")
+        policy = GuideWalkActorCritic(args.mode, obs["student"].shape[-1], obs["critic"].shape[-1],
+                                      env.num_actions, action_std=.225).to(env.device)
+        optimizer = torch.optim.Adam(policy.parameters(), lr=3e-4)
+        (args.output / "observation_shapes.json").write_text(json.dumps({
+            "student_raw_dim": obs["student"].shape[-1],
+            "actor_feature_dim": {"elev_support": 299, "elev_only": 201, "depth8_only": 201}[args.mode],
+            "critic_dim": obs["critic"].shape[-1],
+            "actions": env.num_actions,
+        }, indent=2) + "\n")
+        takeover = TeacherTakeover(
+            env.num_envs, env.device, enter=args.risk_enter, release=args.risk_release,
+            hold_steps=args.risk_hold_steps, release_steps=args.risk_release_steps,
+            student_fraction=args.risk_student_fraction,
+        )
+        episode_steps = torch.zeros(env.num_envs, device=env.device)
+        episode_returns = torch.zeros_like(episode_steps)
+        finished_lengths, finished_returns = [], []
+        training_log = args.output / "training.jsonl"
+        if args.smoke:
+            log_stream = training_log.open("w")
+        else:
+            log_stream = training_log.open("w")
+
+        if args.mode != "depth8_only":
+            print("[INFO] Warming the same-frame 8-frame window before any policy training", flush=True)
+            for _ in range(60):
+                with torch.inference_mode():
+                    action = teacher(obs)
+                    obs, _, _, _ = env.step(action)
+                if env.alignment_diagnostics is not None:
+                    break
+            diagnostics = getattr(env, "alignment_diagnostics", None)
+            if diagnostics is None:
+                raise RuntimeError("Online alignment self-check produced no valid 8-frame window")
+            torch.save(env.alignment_debug, args.output / "online_alignment_debug.pt")
+            print("[ONLINE ALIGNMENT CHECK]", diagnostics, flush=True)
+            if not (3.0 <= diagnostics["coarse_mae_cm"] <= 7.0):
+                raise RuntimeError(f"BEV coarse-map MAE outside the expected 3–7 cm range: {diagnostics}")
+            if not (3.0 <= diagnostics["prediction_mae_cm"] <= 5.0):
+                raise RuntimeError(f"Frozen BEV-SRU MAE outside the expected 3–5 cm range: {diagnostics}")
+        else:
+            if obs["student"].shape[-1] != 99 + 8 * 18 * 32 or not torch.isfinite(obs["student"]).all():
+                raise RuntimeError("Depth8 online window failed shape or finite-value checks")
+            print("[ONLINE ALIGNMENT CHECK] depth8 shape/finite check passed", flush=True)
+        if args.alignment_only:
+            log_stream.close()
+            print("[INFO] Alignment-only run complete. No policy optimizer was stepped.", flush=True)
+            return
+
+        def rollout(stage):
+            nonlocal obs
+            student_rows, critic_rows, targets = [], [], []
+            actions, log_probs, values, rewards, dones = [], [], [], [], []
+            takeover_steps = 0
+            for _ in range(ROLLOUT_STEPS):
+                with torch.no_grad():
+                    target = teacher(obs)
+                    mean = policy.mean(obs)
+                    value = policy.value(obs).squeeze(-1)
+                    if stage == 1:
+                        student_action = mean
+                        gravity_z = obs["student"][:, 8]
+                        tilt = (-gravity_z).clamp(-1, 1).acos()
+                        action_gap = (target - mean).square().mean(-1).sqrt()
+                        execute_teacher, _, _ = takeover.select(torch.maximum(action_gap, 2 * tilt))
+                        action = torch.where(execute_teacher[:, None], target, student_action)
+                        takeover_steps += int(execute_teacher.sum())
+                    else:
+                        distribution = policy.distribution(obs)
+                        action = distribution.sample()
+                        log_probs.append(distribution.log_prob(action).sum(-1))
+                        values.append(value)
+                        actions.append(action)
+                    student_rows.append(obs["student"].clone())
+                    critic_rows.append(obs["critic"].clone())
+                    targets.append(target.clone())
+                obs, reward, done, extras = env.step(action)
+                reward = reward.reshape(-1)
+                done = done.reshape(-1).bool()
+                episode_steps.add_(1)
+                episode_returns.add_(reward)
+                if done.any():
+                    finished_lengths.extend(episode_steps[done].tolist())
+                    finished_returns.extend(episode_returns[done].tolist())
+                    episode_steps[done] = 0
+                    episode_returns[done] = 0
+                if "time_outs" in extras:
+                    timeout = extras["time_outs"].reshape(-1).to(reward.dtype)
+                    reward = reward + GAMMA * value * timeout
+                rewards.append(reward)
+                dones.append(done)
+                if stage == 1:
+                    takeover.reset(done)
+            data = {
+                "student": torch.stack(student_rows),
+                "critic": torch.stack(critic_rows),
+                "teacher": torch.stack(targets),
+                "reward": torch.stack(rewards),
+                "done": torch.stack(dones),
+                "mean_reward": torch.stack(rewards).mean().item(),
+                "takeover_fraction": takeover_steps / (ROLLOUT_STEPS * env.num_envs) if stage == 1 else None,
+            }
+            if stage == 2:
+                data["actions"] = torch.stack(actions)
+                data["log_prob"] = torch.stack(log_probs)
+                data["values"] = torch.stack(values)
+            with torch.no_grad():
+                data["last_value"] = policy.value(obs).squeeze(-1)
+            return data
+
+        for iteration in range(1, iterations_stage1 + 1):
+            data = rollout(stage=1)
+            flat_student = data["student"].flatten(0, 1)
+            flat_critic = data["critic"].flatten(0, 1)
+            flat_teacher = data["teacher"].flatten(0, 1)
+            returns, _ = compute_gae(data["reward"], data["done"],
+                                     torch.stack([policy.value(make_observations(data["student"][step],
+                                                                                 data["critic"][step])).squeeze(-1).detach()
+                                                  for step in range(ROLLOUT_STEPS)]),
+                                     data["last_value"])
+            bc_loss, value_loss = update_stage1(policy, optimizer, flat_student, flat_critic,
+                                                flat_teacher, returns.flatten())
+            row = {"stage": 1, "iteration": iteration, "bc_loss": bc_loss,
+                   "value_loss": value_loss, "mean_reward": data["mean_reward"],
+                   "takeover_fraction": data["takeover_fraction"],
+                   "action_std": policy.log_std.exp().mean().item()}
+            log_stream.write(json.dumps(row) + "\n")
+            log_stream.flush()
+            if iteration == 1 or iteration % 10 == 0 or iteration == iterations_stage1:
+                print(row, flush=True)
+
+        torch.save({"model": policy.state_dict(), "iteration": iterations_stage1,
+                    "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, args.output / "stage1_final.pt")
+        stage2_model = torch.load(args.output / "stage1_final.pt", map_location=env.device, weights_only=True)
+        policy.load_state_dict(stage2_model["model"], strict=True)
+        policy.log_std.data.fill_(math.log(.225))
+        optimizer = torch.optim.Adam(policy.parameters(), lr=1e-4)
+
+        for iteration in range(1, iterations_stage2 + 1):
+            data = rollout(stage=2)
+            returns, advantages = compute_gae(data["reward"], data["done"], data["values"], data["last_value"])
+            flat = lambda key: data[key].flatten(0, 1)
+            metrics = update_stage2(policy, optimizer, flat("student"), flat("critic"),
+                                    flat("actions"), flat("log_prob"), flat("values"),
+                                    advantages.flatten(), returns.flatten(), flat("teacher"))
+            mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
+            row = {"stage": 2, "iteration": iteration, **metrics,
+                   "mean_reward": data["mean_reward"], "mean_ep_len": mean_len,
+                   "action_std": policy.log_std.exp().mean().item()}
+            log_stream.write(json.dumps(row) + "\n")
+            log_stream.flush()
+            if iteration == 1 or iteration % 10 == 0 or iteration == iterations_stage2:
+                print(row, flush=True)
+
+        torch.save({"model": policy.state_dict(), "iteration": iterations_stage2,
+                    "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, args.output / "stage2_final.pt")
+        log_stream.close()
+    finally:
+        env.close()
+
+
+try:
+    main()
+finally:
+    simulation_app.close()
