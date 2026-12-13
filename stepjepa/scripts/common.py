@@ -14,7 +14,7 @@ from fpm.vecenv import FiniteRslRlVecEnvWrapper
 def make_env_and_policy(task: str, env_cfg, agent_cfg, checkpoint: str, device: str | None = None, *, render_mode=None, bev_checkpoint=None, closed_loop_mode=None):
     run_dir = os.path.dirname(os.path.abspath(checkpoint))
     env_cfg.log_dir = run_dir
-    env_cfg.load_run_dir = fpm_source or run_dir
+    env_cfg.load_run_dir = run_dir
     if device is not None:
         env_cfg.sim.device = device
         agent_cfg.device = device
