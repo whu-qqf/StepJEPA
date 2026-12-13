@@ -11,7 +11,7 @@ python deploy/stepjepa/export_bundle.py \
   --foothold-model /path/to/foot_model_29002.pt
 ```
 
-The exporter imports the model definition from `watch_your_step/fpm/bev_sru.py`. The manifest in `deploy/stepjepa/weights/` records the exported artifact hashes.
+The exporter imports the model definition from `stepjepa/fpm/bev_sru.py`. The manifest in `deploy/stepjepa/weights/` records the exported artifact hashes.
 
 ## Runtime input
 

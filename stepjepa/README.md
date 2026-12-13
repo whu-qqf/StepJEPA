@@ -1,6 +1,6 @@
-# Simulation package
+# StepJEPA research and simulation package
 
-This package provides the Unitree G1 environment used by StepJEPA, the WYS terrain and foothold model integration, two stage student training, and locomotion and corridor evaluation. It runs inside an Isaac Lab 2.3 environment with Isaac Sim 5.1.
+This is the primary StepJEPA source package. It contains the recurrent BEV model, the two stage teacher guided student, training and evaluation entry points, and the Isaac Lab integration used for the G1 experiments. The simulator configuration and terrain framework build on Watch Your Step (WYS), which is credited below.
 
 Install with `python -m pip install -e .`. Add `vendor/rsl_rl_3_3_0` and `scripts` to `PYTHONPATH` when running the scripts from this directory. The main training entry point is `scripts/train_bev_sru_guidewalk.py`. The evaluation entry points are `scripts/validate_locomotion.py` and `scripts/validate_corridor.py`.
 

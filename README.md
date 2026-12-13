@@ -4,7 +4,7 @@ StepJEPA combines joint embedding prediction with recurrent local elevation mapp
 
 ## Repository map
 
-- `watch_your_step/` contains the G1 environment, terrain definitions, student training and benchmark scripts.
+- `stepjepa/` is the primary research codebase. It contains StepJEPA training and evaluation methods alongside the Isaac Lab environment integration derived from WYS.
 - `deploy/stepjepa/` contains the runtime, export utility, and evaluated Stage 2 weights.
 - `paper/` contains the manuscript source, compiled PDF, and figures required to build it.
 
@@ -13,14 +13,14 @@ StepJEPA combines joint embedding prediction with recurrent local elevation mapp
 The simulator pipeline requires Isaac Sim 5.1, Isaac Lab 2.3, PyTorch with CUDA, and a pretrained WYS teacher checkpoint with its paired foothold model. Install the project in the Isaac Lab Python environment:
 
 ```bash
-python -m pip install -e watch_your_step
-export PYTHONPATH="$PWD/watch_your_step/vendor/rsl_rl_3_3_0:$PWD/watch_your_step/scripts${PYTHONPATH:+:$PYTHONPATH}"
+python -m pip install -e stepjepa
+export PYTHONPATH="$PWD/stepjepa/vendor/rsl_rl_3_3_0:$PWD/stepjepa/scripts${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
 Train one of the supported student inputs on the official nine training terrains. Supply the frozen teacher and, for elevation based modes, the frozen BEV model checkpoint:
 
 ```bash
-python watch_your_step/scripts/train_bev_sru_guidewalk.py \
+python stepjepa/scripts/train_bev_sru_guidewalk.py \
   --headless --enable_cameras --device cuda:0 \
   --teacher /path/to/wys_teacher.pt \
   --reconstructor /path/to/bev_sru_jepa.pt \
@@ -29,7 +29,7 @@ python watch_your_step/scripts/train_bev_sru_guidewalk.py \
 
 Use `--mode depth8_only` to train the depth history baseline without a reconstructor. Set `--stage1-iterations` and `--stage2-iterations` to control training length. The script saves its configuration, online alignment diagnostics, training log, and checkpoints in the output directory.
 
-The benchmark scripts accept the WYS environment checkpoint plus a closed loop student checkpoint. Use `--forward-biased` in the locomotion evaluator for the paper's `v_x=[0,1]`, `v_y=[-0.2,0.2]`, and `omega_z=[-1,1]` protocol. See `watch_your_step/scripts/validate_locomotion.py` and `watch_your_step/scripts/validate_corridor.py` for terrain sets, occlusion settings, and output options. The fixed 4.5 m narrow stepping stone route is enabled with `--challenge-terrains --sparse-platform-course --traversal-output` in the locomotion evaluator.
+The benchmark scripts accept the WYS environment checkpoint plus a closed loop student checkpoint. Use `--forward-biased` in the locomotion evaluator for the paper's `v_x=[0,1]`, `v_y=[-0.2,0.2]`, and `omega_z=[-1,1]` protocol. See `stepjepa/scripts/validate_locomotion.py` and `stepjepa/scripts/validate_corridor.py` for terrain sets, occlusion settings, and output options. The fixed 4.5 m narrow stepping stone route is enabled with `--challenge-terrains --sparse-platform-course --traversal-output` in the locomotion evaluator.
 
 ## Deployment
 
@@ -41,4 +41,4 @@ Build the manuscript from `paper/` with `latexmk -xelatex main.tex`. The source 
 
 ## License
 
-The StepJEPA project code is released under the MIT License in [`watch_your_step/LICENSE`](watch_your_step/LICENSE). Vendored third party code and robot assets retain their upstream licenses. See the notices in `watch_your_step/` and `watch_your_step/vendor/rsl_rl_3_3_0/` before redistributing those files.
+The StepJEPA project code is released under the MIT License in [`stepjepa/LICENSE`](stepjepa/LICENSE). Vendored third party code and robot assets retain their upstream licenses. See the notices in `stepjepa/` and `stepjepa/vendor/rsl_rl_3_3_0/` before redistributing those files.

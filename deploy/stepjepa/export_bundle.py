@@ -71,7 +71,7 @@ def main():
     actor_script.save(str(actor_path))
 
     repository = Path(__file__).resolve().parents[2]
-    sys.path.insert(0, str(repository / "watch_your_step"))
+    sys.path.insert(0, str(repository / "stepjepa"))
     from fpm.bev_sru import load_frozen_bev
 
     bev_model = load_frozen_bev(args.reconstructor, "cpu")
