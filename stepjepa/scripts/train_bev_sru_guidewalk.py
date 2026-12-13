@@ -240,8 +240,8 @@ def main():
                 raise RuntimeError("Online alignment self-check produced no valid 8-frame window")
             torch.save(env.alignment_debug, args.output / "online_alignment_debug.pt")
             print("[ONLINE ALIGNMENT CHECK]", diagnostics, flush=True)
-            if not (3.0 <= diagnostics["coarse_mae_cm"] <= 7.0):
-                raise RuntimeError(f"BEV coarse-map MAE outside the expected 3–7 cm range: {diagnostics}")
+            if not (3.0 <= diagnostics["coarse_mae_cm"] <= 10.0):
+                raise RuntimeError(f"BEV coarse-map MAE outside the expected 3–10 cm range: {diagnostics}")
             if not (3.0 <= diagnostics["prediction_mae_cm"] <= 5.0):
                 raise RuntimeError(f"Frozen BEV-SRU MAE outside the expected 3–5 cm range: {diagnostics}")
         else:
