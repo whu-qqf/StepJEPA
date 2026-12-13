@@ -25,7 +25,7 @@ Train one of the supported student inputs on the official nine training terrains
 python stepjepa/scripts/train_bev_sru_guidewalk.py \
   --headless --enable_cameras --device cuda:0 \
   --teacher /path/to/wys_teacher.pt \
-  --reconstructor /path/to/bev_sru_jepa.pt \
+  --reconstructor deploy/stepjepa/weights/bev_sru_checkpoint.pt \
   --mode elev_support --output /path/to/run
 ```
 
