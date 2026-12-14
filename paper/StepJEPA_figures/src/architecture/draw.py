@@ -24,7 +24,7 @@ mpl.rcParams.update(
         "hatch.linewidth": 0.32,
     }
 )
-W, H = 515.52, 186
+W, H = 515.52, 194
 fig = plt.figure(figsize=(W / 72, H / 72))
 ax = fig.add_axes([0, 0, 1, 1], xlim=(0, W), ylim=(H, 0))
 ax.axis("off")
@@ -155,7 +155,7 @@ def title(l, r, t):
 
 
 title(1, 129, "(a)  Depth projection")
-title(139, 316, "(b)  Motion-aligned spatial memory")
+title(139, 316, r"(b)  Online encoder $E_{\theta}$ and spatial memory")
 title(326, 514.5, "(c)  Reconstruction and foothold queries")
 # A. Snapshot of depth history. All three visible frames come from one window.
 for n, k in enumerate([0, 4, 7]):
@@ -183,7 +183,9 @@ text(97, 21, "Coarse BEV", 8.2, ink, True, ha="center")
 rect(2, 88, 125, 25, "#f3f7f9", "#92a9b2", 0.63, 2.4, g="body-history")
 text(64.5, 95.6, "Proprioception and command", 8.25, ink, True)
 text(64.5, 105.6, "8 × 99", 7.9, slate)
-# B. Same weight-shared encoder unrolled over eight steps.
+# B. The encoder recurs over the window. The training branch below has
+# matching layers, with its own parameters updated by EMA.
+rect(133, 29, 130, 89, "#f4faf9", "#91bbb7", 0.55, 3, z=0, g="online-encoder")
 arrow((129, 50), (138, 50))
 block(138, 35, 54, 30, "Conv + FiLM", "2 → 32 → 64", bg="#f1f9f8", g="encoder")
 arrow((192, 50), (206, 50))
@@ -211,8 +213,7 @@ path(
     g="aligned-state-accent",
 )
 arrow((287, 81), (287, 100.5), (258, 100.5), c=teal, g="state-feedback")
-text(273, 92, r"$\mathbf{h}_{t-1}$", 9, teal)
-text(264, 41, r"$\mathbf{h}_t$", 8.9, teal)
+text(275, 92, r"$\mathbf{h}_{t-1}$", 9, teal)
 # C. Skip concatenation enters the last full-resolution U-Net stage.
 path([(122, 27), (122, 21), (260, 21)], slate, 0.68)
 text(
@@ -273,29 +274,43 @@ for k, (label, g, a, cm, lo, hi, y) in enumerate(
 text(483, 62, "7 × 7 patches", 8.2, teal, True)
 text(483, 71, "at FPM targets", 7.9, slate)
 text(483, 116, "To actor", 8.25, teal, True)
-# D. Training branch is physically separate from the decoder and its policy readout.
-rect(1, 127, 513.5, 58, "#fff9f3", "none", 0, z=0, g="training-region")
-path([(1, 127), (514.5, 127)], gold, 0.6)
-text(7, 137, "(d)  Training only", 9, amber, True, ha="left")
-text(7, 154, "Joint embedding", 8.15, ink, ha="left")
-text(7, 165, "on the BEV grid", 8.15, ink, ha="left")
-tile("supervisory-reference", D["reference"], elev, 85, 134, 40, -1.5, 0)
-text(105, 177, "Reference BEV", 7.75)
-arrow((127, 152), (145, 152), c=gold)
-block(145, 139, 65, 26, "Target encoder", "EMA 0.996", True, g="ema-target")
-text(178, 176, "Same body history", 7.55, slate)
-arrow((210, 152), (248, 152), c=gold)
-text(229, 143, r"$\mathrm{sg}(\mathbf{h}^{\star}_t)$", 9.2, amber)
-block(248, 139, 59, 26, "Alignment", "Smooth L1", True, bg="#fce4cd", g="align")
-arrow((339, 152), (307, 152), c=gold)
-text(323, 143, r"$Q(\mathbf{h}_t)$", 8.5, amber)
-block(339, 139, 54, 26, "Predictor", r"Convolution $Q$", True, g="predictor")
-arrow((309, 81), (309, 116), (366, 116), (366, 139), c=gold, dash=True, g="training-tap")
-dot(366, 131, gold)
-arrow((366, 131), (451, 131), (451, 139), c=gold, dash=True, g="sigreg-tap")
-block(408, 139, 97, 26, "SIGReg", "1 × 1 projection", True, g="sigreg")
-text(277.5, 176, "Matched time and cell", 7.55, slate)
-text(456.5, 176, "Online state only", 7.55, slate)
+# D. The target is drawn collapsed along time, with the same two spatial
+# blocks and motion compensation as the online encoder. Only weights follow EMA.
+rect(1, 126, 513.5, 67, "#fff9f3", "none", 0, z=-1, g="training-region")
+path([(1, 126), (514.5, 126)], "#dfaf94", 0.55, z=0)
+text(6, 145, "(d)  JEPA", 10.1, amber, True, ha="left")
+text(6, 158, "Joint-embedding", 8.15, ink, ha="left")
+text(6, 169, "prediction", 8.15, ink, ha="left")
+text(6, 184, "Training only", 8.2, amber, True, ha="left")
+tile("supervisory-reference", D["reference"], elev, 85, 143, 40, -1.5, 0)
+text(105, 187, "Reference BEV", 7.8, ink, True)
+rect(133, 141, 130, 48, "#fff3e6", "#d99a6e", 0.58, 3, z=0, g="target-encoder")
+text(198, 149, r"Target encoder $E_{\xi}$", 9.1, amber, True)
+arrow((125.5, 171), (138, 171), c=gold)
+block(138, 158, 54, 26, "Conv + FiLM", "2 → 32 → 64", True, g="target-spatial")
+arrow((192, 171), (206, 171), c=gold)
+block(206, 158, 52, 26, "Spatial SRU", "Warp + gate", True, g="target-recurrence")
+# Body state is shared as data. The dashed arrow updates parameters only.
+arrow((64.5, 113), (64.5, 121.5), (145, 121.5), (145, 141), c=slate, g="same-state")
+text(106, 133, "Same body history", 7.8, slate)
+arrow((198, 118), (198, 141), c=teal, dash=True, width=1.15, g="ema-update")
+text(204, 133, "EMA 0.996", 8.2, teal, True, ha="left")
+# Both embeddings refer to the same cell at the same time.
+arrow((258, 171), (311, 171), c=gold, g="target-embedding")
+text(287, 181, "Stop gradient", 7.35, amber)
+text(287, 161, r"$\mathrm{sg}(\mathbf{h}^{\star}_t)$", 9.4, amber)
+block(311, 156, 52, 29, "Alignment", "Smooth L1", True, bg="#fce4cd", g="align")
+text(337, 147, "Same time and cell", 7.85, ink)
+arrow((395, 171), (363, 171), c=gold)
+text(379, 161, r"$Q(\mathbf{h}_t)$", 8.7, amber)
+block(395, 156, 53, 29, "Predictor", r"Convolution $Q$", True, g="predictor")
+block(456, 156, 56, 29, "SIGReg", "1 × 1 projection", True, g="sigreg")
+# The online branch feeds both training heads directly from the recurrent state.
+dot(319, 50, teal)
+arrow((319, 50), (319, 133), (421.5, 133), (421.5, 156), c=teal, g="training-tap")
+dot(421.5, 133, teal)
+arrow((421.5, 133), (484, 133), (484, 156), c=teal, g="sigreg-tap")
+text(325, 121, r"Online state $\mathbf{h}_t$", 8.3, teal, ha="left")
 for ext in ("svg", "pdf", "png"):
     fig.savefig("stepjepa_reconstructor." + ext, dpi=360)
 

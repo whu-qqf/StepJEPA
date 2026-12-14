@@ -89,7 +89,7 @@ The foothold predictor updates its expected landing locations at each control st
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/stepjepa_reconstructor.pdf}
-\caption{StepJEPA during a stepping-stone crossing. (a) Eight depth frames with no artificial occlusion are projected into coarse elevation grids with validity masks. (b) Body motion aligns the previous state before each update. The state image shows the root mean square across 64 channels. (c) The U-Net decodes elevation and support. Solid and dashed squares mark the left and right queries from the frozen foothold prediction model (FPM). (d) During training, the online state predicts a stop-gradient terrain embedding at the same time and cell, including cells hidden from the camera.}
+\caption{StepJEPA on stepping stones. (a) Eight depth frames without artificial occlusion yield partial elevation grids and validity masks. (b) The online encoder aligns memory using body motion. Color shows RMS activation across 64 channels. (c) Solid and dashed squares mark left and right queries from the foothold prediction model (FPM). (d) The target encoder uses the same architecture and body history with reference terrain. Its weights follow the online weights by exponential moving average (dashed arrow). The predictor matches target features at the same time and cell.}
 \label{fig:reconstructor}
 \end{figure*}
 
