@@ -1,0 +1,5 @@
+/build/
+!/src/challenge/*.npz
+!/src/stones/*.npz
+!/src/occlusion/*.npz
+!/src/profiles/raw.npz

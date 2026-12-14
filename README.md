@@ -39,7 +39,7 @@ The checked in deployment bundle runs without Isaac Sim. Start with [`deploy/REA
 
 ## Paper
 
-Build the manuscript from `paper/` with `latexmk -xelatex main.tex`. The source and all referenced figures are included.
+Build the manuscript from `paper/` with `latexmk -xelatex main.tex`. The source and all referenced figures are included. To regenerate the seven figures from recorded samples, see `paper/StepJEPA_figures/README.md`.
 
 ## License
 
