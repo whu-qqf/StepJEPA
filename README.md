@@ -35,6 +35,16 @@ The benchmark scripts accept the WYS environment checkpoint plus a closed loop s
 
 ## Deployment
 
+**[中文部署手册 · 无机器人自检、MuJoCo、G1-29 与 Orin 只读观测](deploy/G1_ORIN_zh.md)** · [English instructions](deploy/G1_ORIN.md)
+
+Replay the included 400-frame staircase recording with Python, NumPy, SciPy and PyTorch. This step runs without MuJoCo, ROS or a robot.
+
+```bash
+python -m deploy.replay deploy/sample --device cpu
+```
+
+Run `bash deploy/package_orin.sh` in the repository root to create `outputs/stepjepa_orin.tar.gz` with the read-only adapter, models, both guides and sample. The robot adapter never publishes motor commands.
+
 The checked in deployment bundle runs without Isaac Sim. Start with [`deploy/README.md`](deploy/README.md) for its input layout, coordinate conventions, and TorchScript export command.
 
 ## Paper

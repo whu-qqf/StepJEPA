@@ -158,6 +158,8 @@ class StepJEPARuntime:
         self._age += 1
         return {
             "action": action,
+            "depth": depth_history[-1].clone(),
+            "coarse": coarse[0, -1],
             "height": height,
             "support_probability": support,
             "feet_body": feet_body,

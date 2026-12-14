@@ -18,3 +18,8 @@ experiments/
 .env
 
 *.hydra/
+
+# Keep one reference sensor trace for hardware-free deployment checks.
+!deploy/sample/rollout.npz
+/deploy/sample/terrain.png
+/deploy/sample/terrain.mp4

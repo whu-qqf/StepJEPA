@@ -1,0 +1,270 @@
+"""Read-only ROS 2 G1-29 shadow inference. No control publishers or mode changes."""
+
+import argparse
+from collections import deque
+import json
+from pathlib import Path
+import threading
+import time
+
+import cv2
+import numpy as np
+import torch
+
+from .g1 import DT, Head, Inference, K64, State, WYS_FROM_SDK, rotation
+from .monitor import LiveView
+
+
+class NotReady(Exception):
+    """Wait for aligned sensor data and restart the temporal window."""
+
+
+def stamp(msg):
+    t = msg.header.stamp
+    return t.sec + t.nanosec * 1e-9
+
+
+def rectify_grid(info):
+    """Rectified optical-Z (CameraInfo.P) to 64x36 training rays, pixel centers."""
+    p = np.asarray(info.p).reshape(3, 4)
+    if not np.isfinite(p).all() or min(p[0, 0], p[1, 1]) <= 0 or abs(p[0, 1]) + abs(p[1, 0]) > 1e-6:
+        raise ValueError("Invalid rectified depth CameraInfo.P")
+    v, u = np.mgrid[:36, :64]
+    x = (u + 0.5 - K64[0, 2]) * p[0, 0] / K64[0, 0] + p[0, 2]
+    y = (v + 0.5 - K64[1, 2]) * p[1, 1] / K64[1, 1] + p[1, 2]
+    return x.astype(np.float32), y.astype(np.float32)
+
+
+def read_depth(image, info, maps):
+    if (image.width, image.height, image.header.frame_id) != (
+        info.width,
+        info.height,
+        info.header.frame_id,
+    ):
+        raise NotReady("Depth image and CameraInfo do not match")
+    formats = {"16UC1": ("u2", 0.001), "32FC1": ("f4", 1.0)}
+    if image.encoding not in formats:
+        raise ValueError("Expected rectified 16UC1 (mm) or 32FC1 (m) depth")
+    fmt, scale = formats[image.encoding]
+    dtype = np.dtype((">" if image.is_bigendian else "<") + fmt)
+    if image.step < image.width * dtype.itemsize:
+        raise ValueError("Invalid depth row stride")
+    raw = np.ndarray(
+        (image.height, image.width),
+        buffer=memoryview(image.data),
+        dtype=dtype,
+        strides=(image.step, dtype.itemsize),
+    )
+    z = cv2.remap(
+        raw.astype(dtype.newbyteorder("="), copy=False),
+        *maps,
+        interpolation=cv2.INTER_NEAREST,
+        borderMode=cv2.BORDER_CONSTANT,
+    )
+    z = z.astype(np.float32) * scale
+    z[~np.isfinite(z) | (z < 0.10)] = 0
+    if not (z[18:, 16:-16] > 0).any():
+        raise NotReady("No depth in policy crop")
+    return np.minimum(z, 2.5)
+
+
+def decode_lowstate(msg, linear):
+    if len(msg.motor_state) < 29 or getattr(msg, "mode_pr", 0) != 0:
+        raise ValueError("Expected G1-29 pitch/roll (PR) joint coordinates")
+    imu = msg.imu_state
+    joints = np.array([(msg.motor_state[i].q, msg.motor_state[i].dq) for i in WYS_FROM_SDK])
+    return State(rotation(imu.quaternion), np.array(imu.gyroscope), linear, *joints.T)
+
+
+class Samples:
+    """Bounded buffers. LowState has no ROS header, so use local receipt time."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.joints = deque(maxlen=256)
+        self.images = deque(maxlen=8)
+        self.odometry = deque(maxlen=16)
+        self.calibration = None
+        self.maps = None
+        self.key = None
+
+    def append(self, buffer, t, msg):
+        with self.lock:
+            buffer.append((t, msg))
+
+    def calibrate(self, info):
+        key = (info.width, info.height, info.header.frame_id, *info.p)
+        with self.lock:
+            if self.key != key:
+                self.maps = rectify_grid(info)
+                self.calibration = info
+                self.key = key
+
+    def aligned(self, now, stationary, pelvis_frame):
+        with self.lock:
+            if self.calibration is None or not self.images or not self.joints:
+                raise NotReady("Waiting for depth, CameraInfo and LowState")
+            info, maps = self.calibration, self.maps
+            shot, image = self.images[-1]
+            tick, current = self.joints[-1]
+            pose_time, pose = min(self.joints, key=lambda pair: abs(pair[0] - shot))
+            odom = self.odometry[-1] if self.odometry else None
+        if not (
+            -0.002 <= now - shot <= 0.080
+            and -0.002 <= now - tick <= 0.020
+            and abs(pose_time - shot) <= 0.012
+        ):
+            raise NotReady(
+                f"Check clock sync and stream age (depth {(now - shot) * 1000:.0f}, joints {(now - tick) * 1000:.0f} ms)"
+            )
+        if stationary:
+            velocity = np.zeros(3)
+        else:
+            if odom is None or not -0.002 <= now - odom[0] <= 0.060:
+                raise NotReady("Missing or stale pelvis odometry")
+            if odom[1].child_frame_id != pelvis_frame:
+                raise ValueError("Odometry twist must be expressed at the pelvis in pelvis axes")
+            v = odom[1].twist.twist.linear
+            velocity = np.array([v.x, v.y, v.z])
+        state = decode_lowstate(current, velocity)
+        if stationary and (np.max(abs(state.dq)) > 0.3 or np.linalg.norm(state.angular) > 0.15):
+            raise NotReady("Motion detected during stationary calibration")
+        return read_depth(image, info, maps), state, decode_lowstate(pose, velocity), now - shot
+
+
+def stream(args, node, samples, policy, view, executor):
+    start = time.monotonic()
+    deadline = start
+    last_good = None
+    last_report = start - 2
+    durations = deque(maxlen=100)
+    ages = deque(maxlen=100)
+    count = 0
+    resets = 0
+    label = "STATIC CHECK" if args.stationary else "ORIN / READ ONLY"
+    while executor.is_alive() and node.context.ok():
+        time.sleep(max(0.0, deadline - time.monotonic()))
+        now = time.monotonic()
+        if args.seconds and now - start >= args.seconds:
+            break
+        deadline += DT
+        if deadline < now:
+            deadline = now + DT
+        try:
+            depth, state, exposure, age = samples.aligned(
+                node.get_clock().now().nanoseconds * 1e-9, args.stationary, args.pelvis_frame
+            )
+        except NotReady as exc:
+            if last_good is not None:
+                policy.reset()
+                last_good = None
+                resets += 1
+            if now - last_report >= 2:
+                print(exc, flush=True)
+                last_report = now
+            continue
+        if last_good is not None and now - last_good > DT * 1.75:
+            policy.reset()
+            resets += 1
+        last_good = now
+        tick = time.monotonic()
+        out = policy.step(depth, state, args.command, exposure)
+        elapsed = 1000 * (time.monotonic() - tick)
+        count += 1
+        durations.append(elapsed)
+        ages.append(age * 1000)
+        if count % 5 == 1:
+            view.publish(dict(t=now - start, inference_ms=elapsed, age_ms=age * 1000, **out), label)
+        if now - last_report >= 2:
+            print(
+                f"{count} samples, resets={resets}, "
+                f"inference P95={np.percentile(durations, 95):.1f} ms, "
+                f"depth age P95={np.percentile(ages, 95):.1f} ms",
+                flush=True,
+            )
+            last_report = now
+    if not executor.is_alive() and node.context.ok():
+        raise RuntimeError("ROS subscriber thread stopped")
+    if not durations:
+        raise RuntimeError("No synchronized samples received")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--device", default="cuda:0")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--seconds", type=float, default=0, help="0 runs until Ctrl+C")
+    p.add_argument(
+        "--stationary", action="store_true", help="Static inspection only, assume zero base speed"
+    )
+    p.add_argument(
+        "--head", type=Path, help="JSON with xyz and wxyz for depth FLU relative to torso_link"
+    )
+    p.add_argument("--pelvis-frame", default="pelvis")
+    p.add_argument(
+        "--command",
+        type=float,
+        nargs=3,
+        default=[0.0, 0.0, 0.0],
+        help="Hypothetical policy command only",
+    )
+    p.add_argument("--depth", default="/camera/camera/depth/image_rect_raw")
+    p.add_argument("--info", default="/camera/camera/depth/camera_info")
+    p.add_argument("--lowstate", default="/lowstate")
+    p.add_argument("--odom", default="/odom")
+    args = p.parse_args()
+    if args.stationary and any(args.command):
+        p.error("Static inspection requires zero command")
+    if not args.stationary and not args.head:
+        p.error("Supply a measured --head for moving observations")
+    import rclpy
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import Image, CameraInfo
+    from unitree_hg.msg import LowState
+    from nav_msgs.msg import Odometry
+
+    torch.set_num_threads(1)
+    head = Head()
+    if args.head:
+        cfg = json.loads(args.head.read_text())
+        head = Head(cfg["xyz"], cfg["wxyz"])
+        rotation(head.wxyz)
+        if np.shape(head.xyz) != (3,) or not np.isfinite(head.xyz).all():
+            p.error("Invalid camera translation")
+    else:
+        print("Using nominal simulation extrinsics for static inspection only.")
+    policy = Inference(args.device, 0, head)
+    samples = Samples()
+    view = LiveView(args.port)
+    print(f"READ ONLY on 127.0.0.1:{args.port}", flush=True)
+    rclpy.init(args=[])
+    node = rclpy.create_node("stepjepa_shadow")
+
+    def subscribe(typ, topic, callback):
+        node.create_subscription(typ, topic, callback, qos_profile_sensor_data)
+
+    subscribe(CameraInfo, args.info, samples.calibrate)
+    subscribe(Image, args.depth, lambda msg: samples.append(samples.images, stamp(msg), msg))
+    subscribe(
+        LowState,
+        args.lowstate,
+        lambda msg: samples.append(samples.joints, node.get_clock().now().nanoseconds * 1e-9, msg),
+    )
+    if not args.stationary:
+        subscribe(Odometry, args.odom, lambda msg: samples.append(samples.odometry, stamp(msg), msg))
+    executor = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
+    executor.start()
+    try:
+        stream(args, node, samples, policy, view, executor)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if rclpy.ok():
+            rclpy.shutdown()
+        executor.join(timeout=2)
+        node.destroy_node()
+        view.close()
+
+
+if __name__ == "__main__":
+    main()

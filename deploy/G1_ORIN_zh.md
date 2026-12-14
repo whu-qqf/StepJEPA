@@ -1,0 +1,483 @@
+# StepJEPA 部署手册｜G1 29 自由度、原装头部深度相机、机载 Orin
+
+**机器人不在身边时，先完成第 1–4 节。** 仓库带一段真实运行 MuJoCo 得到的 400 帧记录。只用 CPU 就能从深度和关节数据重新计算动作、查看地形重建、准备机载包。回放无需下载 G1 模型。
+
+**实机部分止于只读观测。** `deploy.orin_shadow` 订阅传感器，计算假想动作，显示重建结果。没有电机发布器、模式切换、遥控器接管或实机行走入口。`--command` 只改变送入网络的速度条件。上楼视频来自仿真。尚未用这台 Orin、原装相机和 G1 联机验证。不要把仿真动作转发到实机。
+
+| 想做的事 | 在哪里运行 | 是否需要 G1 |
+|---|---|---|
+| 核对下载的权重和模型输出 | Linux 工作站，第 1–2 节 | 否 |
+| 观看原始记录或生成新轨迹 | 工作站，第 2–3 节 | 否 |
+| 准备只读部署包 | 工作站，第 4 节 | 否 |
+| 核对 JetPack、CUDA 和推理耗时 | Orin，第 5 节 | 只需能登录 Orin |
+| 检查深度、关节、坐标和时间对齐 | Orin 与查看电脑，第 6–8 节 | 需要实测话题 |
+| 在已有控制器运行时观察预测 | Orin，第 9 节 | 还需实测外参与里程计 |
+| 故障定位与留存记录 | 第 10–11 节 | 按故障类型 |
+
+下面使用 Bash。工作站命令从完整仓库的根目录执行，机载命令从解压后的 `stepjepa_orin/` 执行。两个目录下都应该能看到 `deploy/`。命令块内的变量只在当前终端生效。
+
+## 1. 工作站获取代码和准备环境
+
+### 1.1 首次下载
+
+```bash
+git clone --depth 1 --branch main https://github.com/whu-qqf/StepJEPA.git
+cd StepJEPA
+git rev-parse HEAD
+```
+
+已有仓库就进入仓库，先执行 `git status -sb`。确认自己的修改已保存，再运行 `git pull --ff-only origin main`。若提示分叉，先检查本地提交，避免覆盖自己的工作。
+
+### 1.2 选择 Python
+
+在本项目服务器上，已有可用的 Python。每次打开新终端都可以运行这一段。
+
+```bash
+cd /workspace/StepJEPA
+export PATH="/workspace/instinctlab51-env/bin:$PATH"
+python -c 'import sys,torch,numpy,scipy,cv2; print(sys.executable,torch.__version__,torch.cuda.is_available())'
+```
+
+在另一台 Linux x86_64 电脑上，可以单独创建 CPU 环境。已经有上面可用的环境就跳过。下面的版本组合以本项目工作站的 Python 3.11 及依赖版本为参考，**不要将这段 CPU 安装命令用于 Orin**。
+
+```bash
+python3.11 -m venv .venv-deploy
+source .venv-deploy/bin/activate
+python -m pip install --upgrade pip
+python -m pip install torch==2.7.0 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install numpy==1.26.4 scipy==1.15.3 opencv-python-headless==4.11.0.86 gymnasium==1.2.1
+```
+
+以后进入仓库后运行 `source .venv-deploy/bin/activate`。纯回放只需要 PyTorch、NumPy、SciPy。看图需要 OpenCV，完整测试还需要 Gymnasium 来加载训练侧的几何参考实现。无需安装 Isaac Sim、Isaac Lab、ROS 2 或训练环境。
+
+### 1.3 核对推理文件
+
+```bash
+python - <<'PY'
+import hashlib, json, pathlib
+root = pathlib.Path("deploy/stepjepa/weights")
+files = json.loads((root/"manifest.json").read_text())["weights"]
+for name, spec in files.items():
+    data = (root/name).read_bytes()
+    if len(data) != spec["bytes"] or hashlib.sha256(data).hexdigest() != spec["sha256"]:
+        raise RuntimeError(name)
+    print("OK", name)
+PY
+```
+
+完整仓库应当打印 6 个 OK。运行用到 `actor.ts`、`foothold_predictor.ts` 及与设备匹配的 `bev_sru.ts` 或 `bev_sru_cuda.ts`。两个训练检查点只用于重新导出。一般无需导出，不能将 CPU 文件改名当作 CUDA 文件。
+
+## 2. 无机器人复测与看图
+
+### 2.1 先跑同一条记录
+
+```bash
+python -m deploy.replay deploy/sample --device cpu
+```
+
+有可用 CUDA PyTorch 时再运行下列命令。
+
+```bash
+python -m deploy.replay deploy/sample --device cuda:0
+```
+
+样例来自第 3 节的 4 级 15 cm 楼梯，8 秒、50 Hz、每级踏面进深 38 cm，最后一级接平台，指令为向前 0.6 m/s。查看 `deploy/sample/summary.json` 可核对参数。回放以记录的 36×64 光轴深度、骨盆姿态、速度、策略顺序关节数据为输入，逐帧重建内部历史。它不测试 ROS 接线，也不让新动作改变下一帧物理状态。
+
+| 输出 | 如何判断 |
+|---|---|
+| `frames` | 参考包应为 400 |
+| `mean_max_abs.action` | 依次是相对参考动作的平均、最大绝对误差。最大值超过 0.005 策略单位会报错 |
+| `feet_map / height / support_probability` | 前两项以米计，最后一项是概率差。检查是否有异常偏差。这三项只报告，不单独决定通过 |
+| `p50_p95_ms` | 去掉前 36 步后的推理耗时中位数和第 95 百分位。每步总预算 20 ms，另需考虑采集、调度、解码和显示 |
+
+服务器实测该样例 CPU 动作逐元素一致，CUDA 最大动作差约 0.00083。不同设备会有浮点误差。这里的参考值不能推算 Orin 帧率。
+
+### 2.2 生成截图与视频
+
+```bash
+python -m deploy.monitor deploy/sample/rollout.npz --time 3.32 --video
+ls -lh deploy/sample/terrain.png deploy/sample/terrain.mp4
+```
+
+这一步画的是记录里保存的模型输出，未重新仿真。去掉 `--video` 只生成截图。需要带机器人实体的上楼画面就继续第 3 节。
+
+### 2.3 回归测试
+
+```bash
+PYTHONPATH="$PWD/stepjepa:$PWD" python -m unittest discover -s stepjepa/tests -v
+```
+
+检查末尾的 `OK`。无 CUDA 时 CUDA 专项会跳过。测试覆盖高程编码、历史时序、CPU/CUDA 模型、关节排列、模拟 ROS 深度与时间对齐、网页返回图片。模拟消息测试不依赖 ROS 2。
+
+## 3. 工作站 MuJoCo 闭环验证（可选）
+
+这一步会应用策略动作并计算下一步物理状态。没有安装 MuJoCo 时先执行第一条。项目服务器已安装。
+
+```bash
+python -m pip install mujoco==3.11.0
+python -m deploy.fetch_g1
+```
+
+首次联网获取 [MuJoCo Menagerie 的 G1 模型](https://github.com/google-deepmind/mujoco_menagerie/tree/98a70c569c4c1b6da467a20012f766ee1f8dc521/unitree_g1)，默认保存到 `~/.cache/stepjepa/<版本号>/`。离线电脑可复制打印出的整个目录，包括 `assets/` 和 `LICENSE`，并给模拟器和带场景的渲染命令都传入 `--xml /实际位置/g1.xml`。
+
+```bash
+python -m deploy.sim2sim --seconds 8 --output outputs/flat
+python -m deploy.sim2sim --stairs 4 --rise 0.10 --tread 0.38 --output outputs/stairs10
+python -m deploy.sim2sim --stairs 4 --rise 0.15 --tread 0.38 --seconds 8 --output outputs/stairs15
+cat outputs/stairs15/summary.json
+python -m deploy.replay outputs/stairs15 --device cpu
+```
+
+默认使用 CPU、相机延迟 1 帧、指令 `--command 0.6 0 0`。可加 `--device cuda:0`。有桌面的电脑可加 `--viewer`，远程无桌面终端保持默认。重复实验请指定新的输出目录，同名文件会被覆盖。
+
+检查 `termination`、`steps`、`final_xyz_m` 和轨迹。正常跑满是 `duration`、400 步。仿真保护触发是 `fall_guard` 并以状态码 2 结束。横向绕过或跌落也可能跨过某个 x 坐标，因此 `stair_edges_passed_x` 单独不能证明登顶。本次 CPU 参考终点如下，均为单次模拟。
+
+| 地形 | 最终 x / m | 最终 y / m | 最终骨盆 z / m |
+|---|---:|---:|---:|
+| 平地 | 4.318 | +0.032 | 0.777 |
+| 四级 10 cm | 4.391 | −0.148 | 1.177 |
+| 四级 15 cm | 4.345 | −0.323 | 1.372 |
+
+带实体机器人渲染可以直接使用仓库样例，或把输入改为新生成的 `outputs/stairs15/rollout.npz`。
+
+```bash
+MUJOCO_GL=egl python -m deploy.monitor deploy/sample/rollout.npz --scene --time 3.32 --video
+```
+
+输出仍在输入文件旁。渲染回放使用原始 `qpos`。无 EGL 的桌面可去掉 `MUJOCO_GL=egl`，无图形后端可去掉 `--scene`。仿真采用标称关节驱动和仿真骨盆速度，未覆盖实机延迟、足底滑移或安装误差。
+
+## 4. 现在就准备好 Orin 部署包
+
+在工作站仓库根目录执行。默认打包仓库附带的完整样例，无需运行第 3 节。
+
+```bash
+bash deploy/package_orin.sh
+tar -tzf outputs/stepjepa_orin.tar.gz | head -25
+(cd outputs && sha256sum stepjepa_orin.tar.gz > stepjepa_orin.tar.gz.sha256)
+```
+
+约 8 MiB，包含只读脚本、4 个推理文件、中英文手册、样例和文件校验清单。包内没有训练检查点、MuJoCo 机器人模型、ROS 环境或 Python 解释器。若要换成你生成的轨迹，使用 `bash deploy/package_orin.sh outputs/stairs15 outputs/local_test.tar.gz`。
+
+**机器人不在身边，可以在电脑上模拟一次解包验收。**
+
+```bash
+CHECK_DIR=$(mktemp -d)
+tar -xzf outputs/stepjepa_orin.tar.gz -C "$CHECK_DIR"
+(
+  cd "$CHECK_DIR/stepjepa_orin" || exit 1
+  sha256sum -c SHA256SUMS
+  python -m deploy.replay sample --device cpu
+  python -m deploy.orin_shadow --help
+)
+```
+
+所有文件显示 OK，回放完成且能列出参数即可。现在可以停在这里。将 `outputs/stepjepa_orin.tar.gz` 和同名 `.sha256` 文件一并保存。
+
+## 5. 拿到 Orin 后先离线验收
+
+### 5.1 查看电脑上操作
+
+确认 Orin 已按实验室既有流程开机，头部相机保持原装接线。使用授权的有线网络或局域网连接 Orin。先确认主机名、IP、登录账号和 SSH 指纹。以下示例中的账号与地址要换成实际值。只读检查不需要切换运动控制模式。
+
+```bash
+# 工作站，当前目录仍是 StepJEPA
+read -rp '请输入 Orin 的 用户名@IP 地址: ' ORIN
+ssh "$ORIN" 'hostname && uname -m && df -h "$HOME"'
+scp outputs/stepjepa_orin.tar.gz outputs/stepjepa_orin.tar.gz.sha256 "$ORIN:~/"
+ssh "$ORIN"
+```
+
+若 Orin 只在实验室内网可达，先把两个文件下载至查看电脑，再由该电脑执行 `scp`。修改源路径以匹配文件所在目录。
+
+### 5.2 Orin 上操作
+
+```bash
+cd "$HOME"
+sha256sum -c stepjepa_orin.tar.gz.sha256
+RUN_DIR=$(mktemp -d "$HOME/stepjepa-check.XXXXXX")
+tar -xzf stepjepa_orin.tar.gz -C "$RUN_DIR"
+cd "$RUN_DIR/stepjepa_orin"
+pwd
+sha256sum -c SHA256SUMS
+```
+
+校验失败先停止并重新传输。记下 `pwd` 的绝对路径，重连 SSH 后需要回到这个目录。每次使用新解压目录可以避免混用不同版本的脚本与权重。
+
+```bash
+uname -m
+cat /etc/nv_tegra_release
+dpkg-query -W nvidia-jetpack || true
+ls /opt/ros
+python3 -V
+python3 - <<'PY'
+import sys, torch, numpy, scipy, cv2
+print("Python", sys.executable)
+print("Torch", torch.__version__, "CUDA build", torch.version.cuda)
+print("CUDA available", torch.cuda.is_available())
+if torch.cuda.is_available():
+    print(torch.cuda.get_device_name(0))
+print("NumPy / SciPy / OpenCV", numpy.__version__, scipy.__version__, cv2.__version__)
+PY
+```
+
+预期架构为 `aarch64`。优先使用机载已有且与 ROS 2 Python 版本一致的环境。若缺 CUDA PyTorch，记录 JetPack/L4T 与 Python 版本，按 [NVIDIA Jetson PyTorch 安装说明](https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform/index.html) 选择对应包。避免用桌面版 pip 命令覆盖厂商环境。若只有系统 Python 缺 NumPy、SciPy 或 OpenCV，可先检查 `apt-cache policy python3-numpy python3-scipy python3-opencv`，确认兼容后按实验室的软件管理方式安装。没有 JetPack 元包时保留 L4T 版本信息。
+
+```bash
+set -o pipefail
+python3 -m deploy.replay sample --device cpu | tee replay_cpu.log
+python3 -m deploy.replay sample --device cuda:0 | tee replay_cuda.log
+```
+
+先确认两次都读到 400 帧，再看误差和耗时。若 CPU 通过但 CUDA 失败，检查 Torch 的 CUDA 支持及 `deploy/stepjepa/weights/bev_sru_cuda.ts`。保留完整错误信息。若耗时接近或超过 20 ms，先排查机载负载和温度。不能据此声称实现 50 Hz 实时闭环。
+
+## 6. 确认 ROS 2、G1 和相机话题
+
+### 6.1 Orin 上准备两个终端
+
+每个 ROS 终端都需要加载相同的 ROS 2 与宇树消息环境。优先使用实验室已验证的启动脚本。下面以已经配置过的 `~/unitree_ros2/setup.sh` 为例。若脚本尚未配置，先核实它使用的 ROS 发行版、工作空间与 DDS 网卡，不能直接照抄其他机器的网卡名。
+
+```bash
+ip -br addr
+# 仅在该脚本确实属于本机已配置环境时执行
+source "$HOME/unitree_ros2/setup.sh"
+echo "$ROS_DISTRO" "$RMW_IMPLEMENTATION" "${ROS_DOMAIN_ID:-0}"
+ros2 pkg prefix unitree_hg
+ros2 interface show unitree_hg/msg/LowState
+python3 - <<'PY'
+import rclpy, torch, cv2, numpy, scipy
+from sensor_msgs.msg import Image, CameraInfo
+from unitree_hg.msg import LowState
+from nav_msgs.msg import Odometry
+print("ROS and inference imports OK", torch.cuda.is_available())
+PY
+ros2 topic list -t
+```
+
+若缺少工作空间，先参照 [宇树 ROS 2 工程](https://github.com/unitreerobotics/unitree_ros2) 配置与设备匹配的消息和 DDS 网络。必须在同一 Python 环境中导入 ROS 消息与模型依赖。仅装 SDK2 Python 不能替代此入口使用的 ROS 消息包。
+
+### 6.2 确认头部深度源
+
+检查现有驱动。若已有深度和 CameraInfo 发布者，沿用它，避免重复打开同一相机。若没有，先查看 `lsusb`、`ls /dev/video*` 和 `ros2 node list`。使用该头部相机与本机固件对应的驱动。如果已确认是 RealSense，且安装了 ROS 2 的 `realsense2_camera` 包，可在独立终端检查并按需启动。
+
+```bash
+ros2 pkg prefix realsense2_camera
+ros2 launch realsense2_camera rs_launch.py --show-args
+# 仅在没有现有驱动、且本机 launch 支持这些参数时启动
+ros2 launch realsense2_camera rs_launch.py enable_depth:=true enable_color:=false
+```
+
+驱动窗口保持运行，另开终端继续。不要默认头部原装相机一定使用上述驱动或话题名。程序直接读取原生校正深度，不需要 RGB、点云或分割结果。
+
+### 6.3 用真实话题替换下列默认值
+
+```bash
+LOW=/lowstate
+DEPTH=/camera/camera/depth/image_rect_raw
+INFO=/camera/camera/depth/camera_info
+ODOM=/odom
+
+ros2 topic info "$LOW" --verbose
+ros2 topic info "$DEPTH" --verbose
+ros2 topic info "$INFO" --verbose
+ros2 topic echo "$LOW" --once --field mode_pr
+ros2 topic echo "$DEPTH" --once --no-arr
+ros2 topic echo "$INFO" --once
+```
+
+逐个执行 `ros2 topic hz "$LOW"` 和 `ros2 topic hz "$DEPTH"`，运行数秒后用 Ctrl+C 结束。不同 ROS 发行版命令选项可能不同，可用 `ros2 topic echo --help` 核对。检查以下内容。
+
+| 检查项 | 预期值与处理 |
+|---|---|
+| 关节 | `unitree_hg/msg/LowState`，G1 29 自由度，PR 关节坐标，`mode_pr=0`。按宇树索引读取前 29 项。不能只根据消息数组长度认定机型 |
+| IMU | 确认 `imu_state` 的安装坐标与骨盆一致，姿态为 WXYZ，角速度单位 rad/s。若来源是躯干 IMU，需先按实际安装和腰部运动进行换算 |
+| 深度 | `sensor_msgs/msg/Image`，已校正的光轴深度。支持 `16UC1` 毫米或 `32FC1` 米。核对驱动深度单位，不能用伪彩图或视线距离代替 |
+| 内参 | `sensor_msgs/msg/CameraInfo`，与深度宽、高、`frame_id` 一致，矩阵 P 的 fx、fy 为正。默认按原生深度光心处理 |
+| 时间 | 相机、里程计和 Orin 必须处在同一 ROS 时间基准。LowState 没有标准消息头，这里使用本机接收时刻近似关节采样时刻 |
+
+静止模式只需要前三个话题，缺少 `/odom` 可以先做第 7 节。相机帧率低于 50 Hz 时可能连续使用同一帧。策略按 50 Hz 调度不代表相机也采到了 50 个独立画面。
+
+## 7. 静止实机检查与远程看图
+
+### 7.1 Orin 上启动
+
+由现场人员按既有流程确认机器人处于稳定静止状态。准备一块已知高度的台阶或平台供观察，保持机器人不动。相机能看到平台上下两层即可。运行命令前回到第 5 节解压目录，并加载第 6 节的环境变量。
+
+```bash
+pwd
+ls deploy/orin_shadow.py
+set -o pipefail
+python3 -m deploy.orin_shadow --stationary --device cuda:0 --port 8765 \
+  --depth "$DEPTH" --info "$INFO" --lowstate "$LOW" \
+  --seconds 60 2>&1 | tee stationary.log
+```
+
+第一次观察限制为 60 秒。去掉 `--seconds 60` 可持续运行至 Ctrl+C。无实测外参时程序会提示使用训练标称值。静止模式将骨盆线速度和假想速度指令设为零。检测到关节速度绝对值大于 0.3 rad/s 或角速度范数大于 0.15 rad/s 会暂停采样。它不能识别所有形式的运动。
+
+### 7.2 查看电脑上打开浏览器
+
+另开查看电脑终端，保持 SSH 隧道运行。若是新窗口，重新输入之前的账号和地址。
+
+```bash
+read -rp '请输入 Orin 的 用户名@IP 地址: ' ORIN
+ssh -o ExitOnForwardFailure=yes -N -L 8765:127.0.0.1:8765 "$ORIN"
+```
+
+在查看电脑访问 `http://127.0.0.1:8765/`。服务只监听 Orin 本机回环地址。若本机 8765 已占用，仅把 `-L` 后第一个端口改为 8766，然后访问本机 8766。网页约每秒请求 8 次图像，和策略频率不同。显示 `No fresh samples` 或图像变暗表示没有新结果可用。
+
+### 7.3 怎样读图
+
+- **Optical depth** 是实际进入模型的 18×32 图像。输入先按 CameraInfo.P 重采样到训练视角 36×64，再裁去上方 18 行及左右各 16 列，做 3×3 高斯滤波，按 2.5 m 归一化。不要在相机驱动端重复裁剪。
+- **Projected height** 是深度反投影。灰格表示没有有效观测。机器人手臂、膝盖等近景也可能进入深度画面。
+- **Reconstructed height** 是模型估计，包含视觉盲区的补全。与投影图共享色标。高度以躯干局部地图原点为零，平地通常为负值。比较两个水平踏面的高度差，避免拿地面绝对值与零比较。
+- **Support probability** 是支撑概率。标号 1、2 是 FPM 给出的两个预测落脚点，超出局部地图时不画圆点。它们不能当作真实足端接触测量。
+- 地图上方为前，左侧为左，每格 5 cm。白箭头在躯干原点。局部网格前后范围为 −0.30 至 +0.80 m，左右约 ±0.50 m。5 cm 是水平格距，不代表垂直误差。
+
+等历史窗口填满约 0.7 秒，先看平地是否持续倾斜，再看已知台阶在前方的位置和上下层高度差。需要保存当前网页图时，另开 Orin 终端执行下列命令。
+
+```bash
+curl --noproxy '*' --fail http://127.0.0.1:8765/frame.jpg -o stationary.jpg
+```
+
+网页只提供最新图像。截图用于定性检查，不能从配色精确读出厘米级误差。
+
+## 8. 核对原装头部相机外参
+
+相机内参来自 CameraInfo，外参需要现场核对。原装相机的实际安装误差、固件和光心坐标均未在服务器上确认。训练标称值相对 `torso_link` 的平移约为 (0.04880, 0.01000, 0.43780) m，俯角约 48°，只可作为量级参照。
+
+1. 从深度图消息的 `header.frame_id` 取得深度光学坐标系名称。避免把外壳坐标系或彩色光心当作深度光心。
+2. 在已加载 TF 的 Orin 终端查从深度光学系到躯干的变换。下面的第二个名字按现场输出替换。
+3. 确认 TF 来源。若只是标称 URDF 或 TF 树不完整，需要用机器人已标定的安装变换或先做相机外参标定。平地和台阶检查只能发现明显错误，无法单独求得完整外参。
+
+```bash
+ros2 topic echo "$DEPTH" --once --field header
+ros2 run tf2_ros tf2_echo torso_link camera_depth_optical_frame
+```
+
+这里的顺序表示把相机光学系中的点转换到 `torso_link`。记录 Translation（米）和 Quaternion（xyzw），然后按 Ctrl+C。若得到的是反向变换，必须先对整个刚体变换求逆。若给出的已经是相机 FLU 到躯干的变换，直接按下面的 JSON 字段保存，不要再做光学换轴。
+
+### 从 ROS optical 转换为 FLU
+
+ROS optical 为右、下、前，模型相机为前、左、上。需要将旋转矩阵右乘一次换轴矩阵，平移仍是同一光心在躯干系中的位置。下面程序在当前目录创建 `head_measured.json`，已有同名文件时会拒绝覆盖。输入数字以空格分隔，使用核对过的外参。
+
+```bash
+read -rp '深度光心相对 torso_link 的 x y z，单位 m: ' XYZ
+read -rp 'optical 到 torso_link 的四元数 x y z w: ' XYZW
+python3 - "$XYZ" "$XYZW" <<'PY'
+import json, sys
+import numpy as np
+from scipy.spatial.transform import Rotation
+xyz = np.asarray(sys.argv[1].split(), dtype=float)
+xyzw = np.asarray(sys.argv[2].split(), dtype=float)
+if xyz.shape != (3,) or not np.isfinite(xyz).all():
+    raise ValueError("Expected three finite translations in metres")
+if xyzw.shape != (4,) or not abs(np.linalg.norm(xyzw) - 1) < 0.02:
+    raise ValueError("Expected a normalized ROS quaternion in XYZW order")
+optical_from_flu = np.array([[0,-1,0],[0,0,-1],[1,0,0]])
+torso_from_flu = Rotation.from_quat(xyzw) * Rotation.from_matrix(optical_from_flu)
+data = dict(xyz=xyz.tolist(), wxyz=np.roll(torso_from_flu.as_quat(), 1).tolist())
+print("Forward axis in torso", torso_from_flu.apply([1,0,0]))
+print(json.dumps(data, indent=2))
+with open("head_measured.json", "x") as f:
+    json.dump(data, f, indent=2)
+PY
+```
+
+确认相机前向轴在躯干坐标中与实际镜头方向一致。对于朝前下方的相机，通常前向分量为正、竖直分量为负。符号合理也不能替代实际标定。再次静止观察。
+
+```bash
+python3 -m deploy.orin_shadow --stationary --head head_measured.json \
+  --depth "$DEPTH" --info "$INFO" --lowstate "$LOW" --device cuda:0 --seconds 60
+```
+
+程序用腰部 yaw、roll、pitch 关节与骨盆姿态计算躯干方向。相机外参应固定在躯干，不要在配置里手动叠加当前腰部角度或机器人世界位姿。
+
+## 9. 运动状态下的影子推理
+
+仅在完成静止检查、外参核对，并且现场已有独立运行的机器人控制器和状态估计器时使用。没有里程计时停在静止检查。此包不估计真实骨盆线速度，也不负责让机器人运动。
+
+```bash
+ros2 topic info "$ODOM" --verbose
+ros2 topic echo "$ODOM" --once
+ros2 topic hz "$ODOM"
+```
+
+确认类型为 `nav_msgs/msg/Odometry`。`twist.twist.linear` 应为骨盆原点的线速度，以骨盆坐标表达，单位 m/s。核查 `child_frame_id`、轴向和时间戳。若速度来自世界系或安装在相机位置的里程计，应由上游完成旋转及原点变换。改 `--pelvis-frame` 只改变检查的名字，不转换速度。
+
+```bash
+set -o pipefail
+python3 -m deploy.orin_shadow --head head_measured.json \
+  --depth "$DEPTH" --info "$INFO" --lowstate "$LOW" \
+  --odom "$ODOM" --pelvis-frame pelvis --device cuda:0 \
+  --command 0.3 0 0 --port 8765 --seconds 60 2>&1 | tee moving_shadow.log
+```
+
+`--command` 的顺序为前向速度、左向速度、偏航角速度，单位为 m/s、m/s、rad/s。命令仅供推理，默认是零。上一帧动作由影子策略自身缓存，和实际在用的控制器可能不同。运动画面可用于检验地形是否随姿态产生畸变，无法判断该策略驱动实机时会不会摔倒。
+
+### 日志判读
+
+- `samples` 是推理成功的累计次数。每两秒大约新增 100 次对应接近 50 Hz。推理超出预算时处理频率会降低。
+- `inference P95` 与 `depth age P95` 取最近最多 100 个成功样本。相机年龄为当前 ROS 时间减图像时间戳。实机不会再人为延迟一帧。
+- `resets` 是重置历史的次数。有效输入中断或相邻推理起点间隔超过 35 ms 会重置。若持续增加，先检查传感器新鲜度、时间同步和机载负载。
+- 深度使用曝光时刻附近的关节姿态，落脚点使用当前躯干变换。FPM 由运行时自动缓存上一步状态，调用者始终给当前状态。模型采用 8 帧历史、间隔 5 个决策步。在 50 Hz 下相邻样本相隔 100 ms，首末相距 0.7 s。
+
+| 本版诊断程序的筛选条件 | 超出时的表现 |
+|---|---|
+| 深度年龄 ≤80 ms，当前关节年龄 ≤20 ms | 等待新数据并提示检查时钟 |
+| 最近关节记录与曝光时间差 ≤12 ms | 拒绝本轮输入 |
+| 运动模式里程计年龄 ≤60 ms | 等待里程计 |
+| 任一最新输入超前本机 ROS 时间超过 2 ms | 拒绝本轮输入 |
+
+这些是诊断程序的容差。满足条件仍需检查实际延迟和视角是否接近训练分布。尤其要注意帧重复、网络排队和 LowState 接收时间偏差。
+
+## 10. 常见问题
+
+| 现象 | 优先排查 |
+|---|---|
+| `No module named deploy` | 运行 `pwd` 和 `ls deploy`，回到仓库根目录或部署包根目录，再用 `python3 -m deploy.…` |
+| `No module named fpm` 或 `gymnasium` | 完整测试需第 2.3 节的 PYTHONPATH 和 Gymnasium。机载回放不需要训练包 |
+| 权重缺失或校验失败 | 完整仓库运行第 1.3 节，机载包运行 `sha256sum -c SHA256SUMS`，不要混用不同版本 |
+| `rclpy`、`unitree_hg` 导入失败 | 在运行命令的同一终端重新加载 ROS 与宇树工作空间，检查 `which python3` 和 `ros2 pkg prefix unitree_hg` |
+| `Waiting for depth, CameraInfo and LowState` | 用 `ros2 topic list -t` 和 `ros2 topic info --verbose` 逐个确认名字、类型、发布者和 QoS，检查 DDS 网卡、域、命名空间 |
+| `Depth image and CameraInfo do not match` | 比对宽、高、光学 frame_id，确保同一相机、同一深度流 |
+| `No depth in policy crop` | 检查镜头、量程、数据单位、有效视野以及是否使用了原生光轴深度 |
+| `Check clock sync` 或重置频繁 | 核对相机时钟、`use_sim_time`、驱动时间戳、流频率和 CPU/GPU 负载，先找数据滞后的来源 |
+| `Motion detected` | 确认实际静止。若正在运动，先准备合格的外参与里程计，避免强行使用静止模式 |
+| 画面整片倾斜、落脚点左右反转 | 查 optical 与 FLU、xyzw 与 wxyz、安装方向、IMU 坐标系、腰部关节顺序和深度时间对应 |
+| `Missing or stale pelvis odometry` | 查里程计发布者、时间和速度参考系。不要用全零速度伪装运动输入 |
+| 网页打不开 | 先用下方 GET 命令确认 Orin 本机服务。检查 SSH 端口转发、本地端口冲突及 60 秒试运行是否已结束 |
+| 视频无编码器或 EGL 初始化失败 | 先去掉 `--video` 和 `--scene` 生成静态地图。前者需 OpenCV 的 mp4v 编码支持，后者需可用 OpenGL 后端 |
+
+在 Orin 或已建隧道的电脑上检查网页，若改了本地端口需要相应替换。
+
+```bash
+curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8765/
+curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8765/frame.jpg
+```
+
+首页 200 表示服务启动。图片 200 表示有新帧，503 表示尚未得到有效帧或上一帧距今超过 0.6 秒。
+
+## 11. 结束与复现实验
+
+1. 在影子推理窗口按 Ctrl+C，或等设定时间结束。该操作只停止本程序，机器人已有控制器仍按自身流程工作。
+2. 关闭本次新开的 SSH 隧道。若为本次检查单独启动了相机驱动，确认没有其他使用者后再关闭。不要关闭原有机器人服务。
+3. 保存本次 Git 提交号、部署包 SHA256、Orin 型号与 JetPack、PyTorch 版本、实测外参、各话题频率、截图以及下列记录。分享前删除主机名、IP 等不必要信息。
+
+```text
+日期与设备
+Git 版本与包校验值
+回放帧数 / CPU 和 CUDA 最大动作差 / 推理 P50 与 P95
+深度格式、单位、帧率、光学 frame_id
+LowState 模式、IMU 安装位置、关节接收频率
+里程计 child_frame_id、速度单位与延迟
+静止与运动观察时长 / samples / resets / depth age P95
+平地倾斜、已知踏面高度差、盲区补全与落脚点观察
+异常日志及对应时刻
+```
+
+此阶段的交付物是可复查的传感器、坐标和运行时记录。电机接管、实机保护、控制器切换和带保护的闭环试验需要单独设计与验证。
+
+### 接口参考
+
+- [宇树 G1 低层示例中的关节索引与 PR 坐标](https://github.com/unitreerobotics/unitree_sdk2_python/blob/master/example/g1/low_level/g1_low_level_example.py) 用于核对索引。只读部署不需要运行该控制示例。
+- [LowState 消息定义](https://github.com/unitreerobotics/unitree_ros2/blob/master/cyclonedds_ws/src/unitree/unitree_hg/msg/LowState.msg) 与 [Odometry 坐标约定](https://github.com/ros2/common_interfaces/blob/humble/nav_msgs/msg/Odometry.msg)。
+- [tf2_echo 的变换方向与四元数输出](https://github.com/ros2/geometry2/blob/humble/tf2_ros/src/tf2_echo.cpp) 与 [RealSense ROS 驱动](https://github.com/realsenseai/realsense-ros)。
