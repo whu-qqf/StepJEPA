@@ -161,19 +161,7 @@ title(326, 514.5, "(c)  Reconstruction and foothold queries")
 for n, k in enumerate([0, 4, 7]):
     xx = 1.5 + 4 * n
     yy = 29 + 4 * n
-    scale = tile(f"depth-frame-{k}", D["depth"][k], depth, xx, yy, 49, invert=False, z=2 + n)
-    yy0, xx0 = np.where(D["mask"])
-    rect(
-        xx + xx0.min() * scale,
-        yy + yy0.min() * scale,
-        (np.ptp(xx0) + 1) * scale,
-        (np.ptp(yy0) + 1) * scale,
-        "#f3f5f5",
-        "#a5b2b8",
-        0.2,
-        z=2.3 + n,
-        hatch="//////",
-    )
+    tile(f"depth-frame-{k}", D["depth"][k], depth, xx, yy, 49, invert=False, z=2 + n)
 text(30, 76, "8 × 18 × 32", 7.9)
 text(28, 21, "Depth history", 8.3, ink, True)
 arrow((61, 50), (82.5, 50), g="backprojection")
@@ -191,7 +179,7 @@ tile(
     z=3.5,
 )
 text(106, 76, "2 × 21 × 23", 7.9)
-text(84, 21, "Coarse BEV", 8.2, ink, True, ha="center")
+text(97, 21, "Coarse BEV", 8.2, ink, True, ha="center")
 rect(2, 88, 125, 25, "#f3f7f9", "#92a9b2", 0.63, 2.4, g="body-history")
 text(64.5, 95.6, "Proprioception and command", 8.25, ink, True)
 text(64.5, 105.6, "8 × 99", 7.9, slate)
@@ -226,7 +214,7 @@ arrow((287, 81), (287, 100.5), (258, 100.5), c=teal, g="state-feedback")
 text(273, 92, r"$\mathbf{h}_{t-1}$", 9, teal)
 text(264, 41, r"$\mathbf{h}_t$", 8.9, teal)
 # C. Skip concatenation enters the last full-resolution U-Net stage.
-path([(111, 27), (111, 21), (260, 21)], slate, 0.68)
+path([(122, 27), (122, 21), (260, 21)], slate, 0.68)
 text(
     231,
     21,
@@ -312,8 +300,9 @@ for ext in ("svg", "pdf", "png"):
     fig.savefig("stepjepa_reconstructor." + ext, dpi=360)
 
 svg = Path("stepjepa_reconstructor.svg")
-svg.write_text(
+text_svg = (
     svg.read_text()
     .replace("font-family: 'Tinos';", "font-family: 'Tinos', 'Times New Roman', serif;")
     .replace("font-family: 'STIXGeneral';", "font-family: 'STIXGeneral', 'Times New Roman', serif;")
 )
+svg.write_text("\n".join(line.rstrip() for line in text_svg.splitlines()) + "\n")

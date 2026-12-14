@@ -11,7 +11,7 @@ import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
 os.chdir(Path(__file__).resolve().parent)
-G = np.load("../occlusion/geometry.npz")
+G = np.load("../architecture/geometry.npz")
 quality = int(sys.argv[1])
 meta = np.load("../challenge/meta.npz")
 links = list(meta["bodies"])
@@ -87,8 +87,12 @@ def render(idx):
     top = paint("Treads", (0.385, 0.44, 0.475), 0.72, 0)
     wall = paint("Recess", (0.16, 0.229, 0.29), 0.86, 0)
     edge = paint("Cut", (0.255, 0.342, 0.427), 0.8, 0)
-    bounds = [-0.974, 1.016, -0.52, 0.50, -1.085]
-    co, si = 0.9975893841980692, -0.0693932311923655
+    bounds = [-1.005, 0.982, -0.410, 0.460, -1.085]
+    # Align crop edges with the tread grid in the recorded torso frame.
+    recording = np.load("../architecture/selected.npz")
+    w, x, y, z = recording["pose"][int(idx), links.index("torso_link"), 3:]
+    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    co, si = math.cos(yaw), -math.sin(yaw)
     rot = np.array([[co, -si, 0], [si, co, 0], [0, 0, 1]])
     tr = G["v" + idx][G["f" + idx]] @ rot
     V = []

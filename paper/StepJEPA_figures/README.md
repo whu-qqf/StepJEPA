@@ -28,10 +28,10 @@ A separate installation of the Blender Python module can be supplied through `BP
 | Figure | Source under `src/` | How to interpret the output |
 | --- | --- | --- |
 | 1, 6 | `profiles/` | Recorded body poses and terrain cross sections. The four foot profiles include 23 cells each, with both raw and clamped reference heights in `checks/profiles/profiles.csv`. |
-| 2 | `architecture/` | Offline replay of the first example in Fig. 4. Memory intensity is the RMS of 64 channels. The foot queries use nominal joint offsets and the released foothold predictor. |
+| 2 | `architecture/` | A stepping-stone crossing with no strip occlusion. The eight depth frames retain the sensor delay. Memory intensity is the RMS of 64 channels. Query coordinates come directly from the recorded student input. |
 | 3 | `shots.json`, `render.py`, `challenge/`, `stones/` | Each silhouette uses a recorded G1 pose. Only one pose per route carries the elevation grid. The stair grid is at 2.96 s and the narrow-stone grid at 5.00 s. |
 | 4 | `occlusion/` | Three half-image occlusion examples from rollout seed 611 and terrain seed 20260910. The verification script checks depth reprojection, reconstruction and the reference heights against mesh ray casts. |
-| 5 | `control/` | The same observation as Fig. 2. The script compares the deployed actor's 29 action means with the Stage 2 checkpoint. The rendered pose precedes the command. |
+| 5 | `control/` | The same observation as Fig. 2. The script reconstructs the 299 input values and checks the 29 recorded action means against the Stage 2 checkpoint and deployed actor. The rendered pose precedes the command. |
 | 7 | `results/draw.py` | Reads `paper/figures/editable/closed_loop_comparison.csv`. Four Stage 1 locomotion percentages were estimated from vector bars in the earlier manuscript at commit `0181c04`. They do not enter the Stage 2 differences. |
 
 For Fig. 3, `steps` and `ref` index poses sampled every 40 ms. The terminal flags are recorded every 20 ms. Each archive retains the selected episode at packed index 0. The original environment IDs index the terrain origins. The renderer selects narrow-stone samples by their horizontal position on the tread triangles, preserving the predicted elevation regardless of support score. The verifier checks the selection against mesh intersections and exports all 174 tread samples to `checks/tread_heights.csv`.

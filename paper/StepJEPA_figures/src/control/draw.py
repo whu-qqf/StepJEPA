@@ -271,6 +271,7 @@ path([(257.5, 121), (257.5, 207)], light, 0.6)
 for ext in ("svg", "pdf", "png"):
     fig.savefig("stepjepa_three_stage_control." + ext, dpi=400)
 svg = Path("stepjepa_three_stage_control.svg")
-svg.write_text(
-    svg.read_text().replace("font-family: 'Tinos';", "font-family: 'Tinos', 'Times New Roman', serif;")
+text_svg = svg.read_text().replace(
+    "font-family: 'Tinos';", "font-family: 'Tinos', 'Times New Roman', serif;"
 )
+svg.write_text("\n".join(line.rstrip() for line in text_svg.splitlines()) + "\n")

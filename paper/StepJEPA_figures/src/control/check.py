@@ -13,7 +13,7 @@ torch.set_num_threads(2)
 weights = Path(os.environ["STEPJEPA_ROOT"]) / "deploy/stepjepa/weights"
 sample = json.loads(Path("../architecture/provenance.json").read_text())
 data = np.load("../architecture/data.npz")
-original = np.load("../occlusion/selected.npz")
+original = np.load("../architecture/selected.npz")
 assert (
     int(original["step"][0]) == sample["sample"]["step"]
     and int(original["ids"][0]) == sample["sample"]["env"]
@@ -43,6 +43,8 @@ support = torch.tensor(data["support"])[iy, ix]
 state = torch.tensor(original["state"][0, -1])
 obs = torch.cat([state, torch.cat([feet, elev.clamp(-1, 1)], dim=1).flatten(), support.flatten()])
 assert obs.shape == (299,)
+torch.testing.assert_close(obs, torch.from_numpy(original["student"][0]), rtol=0, atol=0)
+recorded = torch.from_numpy(original["action"][0])
 with torch.inference_mode():
     action = net(obs[None])[0]
     ref = obs[None]
@@ -51,6 +53,7 @@ with torch.inference_mode():
         if i != 6:
             ref = torch.nn.functional.elu(ref)
     torch.testing.assert_close(ref[0], action, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(action, recorded, rtol=1e-5, atol=1e-5)
     assert action.shape == (29,) and action.isfinite().all()
 assert all(
     tuple(d[f"actor.{i}.weight"].shape) == shape
@@ -62,9 +65,10 @@ sample.update(
     critic_dim=894,
     composition="99 state, left (2 xy, 49 transformed heights), right (2 xy, 49 transformed heights), 98 support",
     pose="Observed pose at the input time, not the result of executing the action",
+    max_rollout_difference=float((recorded - action).abs().max()),
     max_action_difference=float((ref[0] - action).abs().max()),
-    action_mean=action.tolist(),
+    action_mean=recorded.tolist(),
 )
 Path("provenance.json").write_text(json.dumps(sample, indent=2))
-np.savez("replay.npz", observation=obs.numpy(), action=action.numpy())
+np.savez("replay.npz", observation=obs.numpy(), action=recorded.numpy())
 print("TorchScript vs. final checkpoint", sample["max_action_difference"], action)

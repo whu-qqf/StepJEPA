@@ -1,4 +1,4 @@
-"""Recompute feature activations and run the released foot predictor offline."""
+"""Replay the clear history and locate the footholds recorded by the student."""
 
 import hashlib
 import json
@@ -18,15 +18,20 @@ from fpm.depth_geometry import yaw_quaternion
 
 weights = root / "deploy/stepjepa/weights"
 meta = json.loads((weights / "manifest.json").read_text())
-files = ["foothold_predictor.ts", "bev_sru_checkpoint.pt", "bev_sru.ts"]
+files = ["bev_sru_checkpoint.pt"]
 sha = {name: hashlib.sha256((weights / name).read_bytes()).hexdigest() for name in files}
 assert all(sha[name] == meta["weights"][name]["sha256"] for name in files)
 torch.set_num_threads(2)
 model = load_frozen_bev(weights / "bev_sru_checkpoint.pt")
-s = np.load("../occlusion/selected.npz")
-info = json.loads(Path("../occlusion/validation.json").read_text())
+s = np.load("selected.npz")
+info = json.loads(Path("session.json").read_text())
 i = 0
 assert info["picks"][i]["terrain"] == "stepping_stones"
+assert info["depth_occlusion_percent"] == 0 and not s["mask"].any()
+assert s["depth"].shape == (1, 8, 18, 32)
+pick = info["picks"][i]
+assert (pick["env"], pick["step"], pick["depth_lag"]) == (s["ids"][i], s["step"][i], s["lag"][i])
+assert s["age"][i] >= max(info["offsets"]) + pick["depth_lag"]
 body = torch.from_numpy(s["state"][i : i + 1])
 with torch.inference_mode():
     b = project_bev(
@@ -40,30 +45,10 @@ with torch.inference_mode():
         and abs(supp[0, -1].sigmoid().numpy() - s["support"][i]).max() < 0.002
     )
     assert hidden.shape == (1, 8, 64, 21, 23)
-    p = body[0, -1]
-    # SystemStateCfg uses relative joint positions and speeds. The saved
-    # reconstructor stream stores the 29 absolute joint angles and velocities.
-    joint_defaults = {
-        "hip_pitch": -0.18,
-        "knee": 0.40,
-        "ankle_pitch": -0.22,
-        "elbow": 0.6,
-        "shoulder_pitch": 0.2,
-        "left_shoulder_roll": 0.2,
-        "right_shoulder_roll": -0.2,
-    }
-
-    def default(link):
-        joint = link.removesuffix("_link")
-        return joint_defaults.get(joint, joint_defaults.get(joint.partition("_")[-1], 0))
-
+    # Each 51-D foot vector starts with the FPM output used online, followed
+    # by the 49 heights. Re-estimating it from nominal joints can shift a cell.
     links = info["links"]
-    zero = torch.tensor([default(link) for link in links[1:]])
-    assert zero.count_nonzero() == 12
-    fpm_state = torch.cat([p[:9], p[-3:], p[9:38] - zero, p[38:67]])
-    assert fpm_state.shape == (70,)
-    fp = torch.jit.load(str(weights / files[0]), map_location="cpu").eval()
-    feet = fp(fpm_state[None]).reshape(2, 2).numpy()
+    feet = s["student"][i, 99:201].reshape(2, 51)[:, :2]
     # In StepJEPA, the scanner origin is the torso link, aligned to torso yaw.
     pose = s["pose"][i]
     trunk = pose[links.index("torso_link")]
@@ -79,7 +64,6 @@ with torch.inference_mode():
     np.savez_compressed(
         "data.npz",
         depth=s["depth"][i],
-        mask=s["mask"][i],
         coarse=s["bev"][i, -1],
         rms=cells,
         pred=s["pred"][i],
@@ -88,13 +72,18 @@ with torch.inference_mode():
         anchor=anchor,
     )
     record = dict(
-        sample=info["picks"][i],
+        sample=pick,
+        rollout_seed=info["seed"],
+        terrain_seed=info["terrain_seed"],
+        depth_occlusion_percent=info["depth_occlusion_percent"],
+        depth_steps=[pick["step"] - pick["depth_lag"] - offset for offset in info["offsets"]],
+        visible_cells=int(s["bev"][i, -1, 1].sum()),
         sha256=sha,
         activation="Final SRU state, root mean square across 64 channels, CPU replay",
-        query="Offline TorchScript foothold replay from the final body state",
+        query="FPM coordinates recorded in the online student observation",
         feet_body_m=feet.tolist(),
         feet_map_m=ft.tolist(),
         grid_xy=anchor.tolist(),
     )
     Path("provenance.json").write_text(json.dumps(record, indent=2))
-    print(anchor, ft, zero)
+    print("Recorded foothold anchors", anchor, "map coordinates", ft)

@@ -89,7 +89,7 @@ The foothold predictor updates its expected landing locations at each control st
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/stepjepa_reconstructor.pdf}
-\caption{StepJEPA on the stepping stones in Fig.~\ref{fig:occlusion-qualitative}(a). (a) Depth returns give a coarse elevation grid and validity mask. (b) Body motion aligns the previous state before each update. The state image shows the root mean square across 64 channels. (c) The U-Net decodes elevation and support. Solid and dashed squares mark the left and right queries predicted by the frozen foothold model (FPM) in offline replay. (d) During training, the online state predicts a stop-gradient terrain embedding at the same time and cell, including cells hidden from the camera.}
+\caption{StepJEPA during a stepping-stone crossing. (a) Eight depth frames with no artificial occlusion are projected into coarse elevation grids with validity masks. (b) Body motion aligns the previous state before each update. The state image shows the root mean square across 64 channels. (c) The U-Net decodes elevation and support. Solid and dashed squares mark the left and right queries from the frozen foothold prediction model (FPM). (d) During training, the online state predicts a stop-gradient terrain embedding at the same time and cell, including cells hidden from the camera.}
 \label{fig:reconstructor}
 \end{figure*}
 
@@ -167,7 +167,7 @@ with \(\lambda_{\mathrm{sup}}=0.1\), \(\lambda_a=0.01\), and \(\lambda_s=0.0005\
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/stepjepa_three_stage_control.pdf}
-\caption{Foothold control. (a) The patches and queries from Fig.~\ref{fig:reconstructor}, the action means (bars), and the simulated G1 pose correspond to one decision in offline replay. (b) The frozen teacher labels every state and can intervene at high risk. (c) PPO initializes both actor and critic from Stage~1. Only the student acts, with the teacher still providing imitation targets.}
+\caption{Foothold control. (a) At the decision step shown in Fig.~\ref{fig:reconstructor}, the student combines the queried patches and foothold coordinates with the body state and command. Bars show the 29 action means. The G1 pose precedes the action. (b) The frozen teacher labels every state and can intervene at high risk. (c) PPO initializes both actor and critic from Stage~1. Only the student acts, with the teacher still providing imitation targets.}
 \label{fig:three-stage-control}
 \end{figure*}
 

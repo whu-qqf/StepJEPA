@@ -56,7 +56,7 @@ def build(work, requested, output):
             "stepjepa_traversal",
         )
 
-    if requested & {2, 4, 5}:
+    if 4 in requested:
         script("occlusion/verify.py")
         audits.append("occlusion/validation.json")
     if requested & {2, 5}:
