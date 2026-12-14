@@ -10,8 +10,21 @@ import mujoco as mj
 import numpy as np
 import torch
 
+from .control import DEMO_STOP_S, ControlFault, SimControl, demo_sticks
 from .fetch_g1 import DEFAULT_DIR
-from .g1 import DT, K64, NAMES, Q0, Head, Inference, State, rotation
+from .g1 import (
+    DT,
+    K64,
+    NAMES,
+    Q0,
+    SDK_NAMES,
+    WYS_FROM_SDK,
+    Head,
+    Inference,
+    State,
+    rotation,
+)
+from .sim_drive import MODES, SimDrive, drive_summary
 
 
 def scene(xml_path, stairs, rise, tread):
@@ -118,9 +131,40 @@ class Camera:
 
 def run(args):
     torch.set_num_threads(1)
-    m, d, ids, motors = scene(args.xml, args.stairs, args.rise, args.tread)
+    m, d, _, _ = scene(args.xml, args.stairs, args.rise, args.tread)
+    # Resolve SDK order independently of the policy permutation.
+    ids = np.array([m.joint(name).id for name in SDK_NAMES])
+    motors = np.array([m.actuator(name).id for name in SDK_NAMES])
+    q_idx = m.jnt_qposadr[ids]
+    dq_idx = m.jnt_dofadr[ids]
     camera = Camera(m)
     runtime = Inference(args.device, args.delay)
+    drive = SimDrive(m, ids, motors, args.targets)
+    control = SimControl(runtime, m.jnt_range[ids], limited=args.targets != "reference")
+    align_steps = round(args.align_seconds / DT)
+    control.align(d.qpos[q_idx], align_steps)
+
+    def check_pose(expected_time):
+        if not np.isfinite(d.qpos).all() or not np.isfinite(d.qvel).all() or d.time + 1e-6 < expected_time:
+            control.fault("Simulation diverged or reset")
+        base = rotation(d.qpos[3:7])
+        if base.as_matrix()[2, 2] < 0.5 or d.qpos[2] < 0.42:
+            control.fault("fall_guard")
+        return base
+
+    def advance(raw):
+        # Check the mailbox independently on each 5 ms physics tick.
+        ticks = []
+        try:
+            drive.prepare(raw)
+            for _ in range(round(DT / m.opt.timestep)):
+                ticks.append(drive.step(d, control.read(d.time)))
+        except ControlFault:
+            raise
+        except (ValueError, RuntimeError) as exc:
+            control.fault(exc)
+        return {key: np.stack([tick[key] for tick in ticks]) for key in ticks[0]}
+
     frames = []
     viewer = None
     if args.viewer:
@@ -132,42 +176,54 @@ def run(args):
         viewer.cam.elevation = -16
     reason = "duration"
     try:
+        for index in range(align_steps):
+            check_pose(index * DT)
+            control.align_tick(d.time)
+            advance(control.read(d.time))
+        control.start(d.qpos[q_idx])
         for i in range(round(args.seconds / DT)):
             start = time.perf_counter()
             mj.mj_forward(m, d)
-            base = rotation(d.qpos[3:7])
-            if not np.isfinite(d.qvel).all() or d.time + 1e-6 < i * DT:
-                raise RuntimeError("Simulation diverged or reset")
-            if base.as_matrix()[2, 2] < 0.5 or d.qpos[2] < 0.42:
-                reason = "fall_guard"
-                break
+            base = check_pose((i + align_steps) * DT)
             state = State(
                 base,
                 d.qvel[3:6],
                 base.inv().apply(d.qvel[:3]),
-                d.qpos[m.jnt_qposadr[ids]],
-                d.qvel[m.jnt_dofadr[ids]],
+                d.qpos[q_idx][WYS_FROM_SDK],
+                d.qvel[dq_idx][WYS_FROM_SDK],
             )
             depth = camera.capture(m, d)
+            command = args.command
+            if args.remote_demo:
+                command = demo_sticks(i * DT).command()
+                if i == round(DEMO_STOP_S / DT):
+                    control.stop()
             tick = time.perf_counter()
-            out = runtime.step(depth, state, args.command)
-            elapsed = (time.perf_counter() - tick) * 1000
-            d.ctrl[motors] = Q0 + 0.25 * out["action"]
-            frames.append(
-                dict(
-                    t=d.time,
-                    qpos=d.qpos.copy(),
-                    xyz=d.qpos[:3].copy(),
-                    inference_ms=elapsed,
-                    metres=depth,
-                    linear=state.linear,
-                    angular=state.angular.copy(),
-                    q=state.q,
-                    dq=state.dq,
-                    **out,
-                )
+            out = control.step(
+                d.time,
+                depth,
+                state,
+                command,
+                state_t=d.time,
+                depth_t=d.time,
+                command_t=d.time,
             )
-            mj.mj_step(m, d, nstep=round(DT / m.opt.timestep))
+            elapsed = (time.perf_counter() - tick) * 1000
+            frame = dict(
+                t=d.time,
+                qpos=d.qpos.copy(),
+                xyz=d.qpos[:3].copy(),
+                inference_ms=elapsed,
+                metres=depth,
+                linear=state.linear,
+                angular=state.angular.copy(),
+                q=state.q,
+                dq=state.dq,
+                **out,
+            )
+            frame.update(advance(out["target_raw_sdk"]))
+            frame["bias_nm_sdk"] = m.actuator_biasprm[motors, 0].copy()
+            frames.append(frame)
             if viewer is not None:
                 if not viewer.is_running():
                     reason = "viewer_closed"
@@ -175,6 +231,12 @@ def run(args):
                 viewer.cam.lookat[:] = d.qpos[:3]
                 viewer.sync()
                 time.sleep(max(0, DT + start - time.perf_counter()))
+        check_pose((len(frames) + align_steps) * DT)
+        control.close()
+    except ControlFault as exc:
+        reason = "fall_guard" if str(exc) == "fall_guard" else "control_fault"
+        if not frames:
+            raise
     finally:
         if viewer is not None:
             viewer.close()
@@ -190,7 +252,19 @@ def run(args):
         final_xyz_m=d.qpos[:3].tolist(),
         min_z_m=float(arrays["xyz"][:, 2].min()),
         stair_edges_passed_x=int(np.clip(np.ceil((d.qpos[0] - 1.2) / args.tread), 0, args.stairs)),
-        command=args.command,
+        command=None if args.remote_demo else args.command,
+        remote_demo=args.remote_demo,
+        align_steps=align_steps,
+        mode_history=control.transitions,
+        fault=control.error,
+        mock_writes=control.bus.writes,
+        timing_scope="policy and simulated control checks excluding raycast and physics",
+        targets=args.targets,
+        drive=drive_summary(arrays, drive.limits),
+        physics_dt_s=m.opt.timestep,
+        out_of_range_targets=int(arrays["outside_sdk"].sum()),
+        out_of_range_frames=int(arrays["outside_sdk"].any(axis=1).sum()),
+        max_clamp_rad=float(abs(arrays["target_raw_sdk"] - arrays["target_sdk"]).max()),
         stairs=args.stairs,
         rise=args.rise,
         tread=args.tread,
@@ -209,7 +283,31 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--xml", type=Path, default=DEFAULT_DIR / "g1.xml")
     p.add_argument("--seconds", type=float, default=8.0)
-    p.add_argument("--command", nargs=3, type=float, default=[0.6, 0.0, 0.0], metavar=("VX", "VY", "WZ"))
+    p.add_argument(
+        "--targets",
+        choices=MODES,
+        default="reference",
+        help="Original drives, clipped position targets, or clipped targets with bounded simulated PD offset",
+    )
+    p.add_argument(
+        "--align-seconds",
+        type=float,
+        default=0.0,
+        help="Simulation pre-roll blending measured posture to Q0, before inference",
+    )
+    source = p.add_mutually_exclusive_group()
+    source.add_argument(
+        "--remote-demo",
+        action="store_true",
+        help="Scripted forward, center, turn, stop",
+    )
+    source.add_argument(
+        "--command",
+        nargs=3,
+        type=float,
+        default=[0.6, 0.0, 0.0],
+        metavar=("VX", "VY", "WZ"),
+    )
     p.add_argument("--stairs", type=int, default=0)
     p.add_argument("--rise", type=float, default=0.10)
     p.add_argument("--tread", type=float, default=0.38)
@@ -218,7 +316,14 @@ if __name__ == "__main__":
     p.add_argument("--viewer", action="store_true")
     p.add_argument("--output", type=Path, default=Path("outputs/sim2sim"))
     args = p.parse_args()
-    if args.stairs < 0 or min(args.seconds, args.tread, args.rise) <= 0:
+    if args.align_seconds < 0 or not np.isfinite(args.align_seconds):
+        p.error("Invalid alignment duration")
+    if (
+        args.stairs < 0
+        or not np.isfinite([args.seconds, args.tread, args.rise]).all()
+        or args.seconds < DT
+        or min(args.tread, args.rise) <= 0
+    ):
         p.error("Expected positive duration, rise and tread, and nonnegative step count")
-    if run(args) == "fall_guard":
+    if run(args) in ("fall_guard", "control_fault"):
         raise SystemExit(2)

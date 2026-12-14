@@ -2,7 +2,9 @@
 
 **机器人不在身边时，先完成第 1–4 节。** 只想试遥控器映射，可直接看[第 9.1 节的离线演示](#91-可选的遥控器输入)。仓库带一段真实运行 MuJoCo 得到的 400 帧记录。只用 CPU 就能从深度和关节数据重新计算动作、查看地形重建、准备机载包。回放无需下载 G1 模型。
 
-**实机部分止于只读观测。** `deploy.orin_shadow` 订阅传感器，计算假想动作，显示重建结果。没有电机发布器、模式切换、遥控器接管或实机行走入口。`--command` 只改变送入网络的速度条件。上楼视频来自仿真。尚未用这台 Orin、原装相机和 G1 联机验证。不要把仿真动作转发到实机。
+**本手册和便携部署包只提供只读观测。** 完整仓库另有默认关闭的支撑台控制原型，见 `deploy/G1_RIG_zh.md`，该原型未在实机上验证。
+
+`deploy.orin_shadow` 订阅传感器，计算假想动作，显示重建结果。没有电机发布器、模式切换、遥控器接管或实机行走入口。`--command` 只改变送入网络的速度条件。上楼视频来自仿真。尚未用这台 Orin、原装相机和 G1 联机验证。不要把仿真动作转发到实机。
 
 | 想做的事 | 在哪里运行 | 是否需要 G1 |
 |---|---|---|
@@ -146,6 +148,120 @@ MUJOCO_GL=egl python -m deploy.monitor deploy/sample/rollout.npz --scene --time 
 
 输出仍在输入文件旁。渲染回放使用原始 `qpos`。无 EGL 的桌面可去掉 `MUJOCO_GL=egl`，无图形后端可去掉 `--scene`。仿真采用标称关节驱动和仿真骨盆速度，未覆盖实机延迟、足底滑移或安装误差。
 
+### 3.1 模拟控制和摇杆回放
+
+在完整仓库的工作站上运行下列命令。只访问本地模型文件。模拟总线没有网络发送能力，Orin 只读包不包含 `deploy/control.py` 和 `deploy/sim2sim.py`。
+
+```bash
+python -m deploy.sim2sim --targets limited --align-seconds 0.4 --remote-demo --output outputs/control_v1/remote
+python -m deploy.replay outputs/control_v1/remote --device cpu
+MUJOCO_GL=egl python -m deploy.monitor outputs/control_v1/remote/rollout.npz --scene --time 5 --video
+```
+
+打开同目录下的 `terrain.mp4`。底栏从左到右分别显示模拟控制阶段、三轴速度指令、MuJoCo 骨盆水平速度大小以及当帧被限幅的关节数。回放逐帧读取 `command`，旧样例沿用 `summary.json` 中的固定指令。
+
+- 模拟器从默认姿态开始。`--align-seconds 0.4` 先用 20 步从初始关节角平滑过渡到默认角。此例初始角已等于默认角，因此这段主要体现重力下的姿态变化。只有各关节与默认角的偏差都在仿真容差 0.2 rad 内才启动策略。省略此选项时仅允许从默认姿态直接开始。
+- 合成摇杆通过 `deploy/joystick.py` 的同一套死区和映射。按进入策略后的时间计，0–2 s 前进，2–3.5 s 回中，3.5–5.5 s 边走边左转，5.5–6.5 s 前进，6.5 s 起进入 `stopping` 并持续给策略零速度指令。策略仍在输出关节目标，仿真结束后才进入 `closed`。这段演示没有真实遥控器按键或急停。视频只含策略阶段，画面时间含预备阶段。
+- 每 20 ms 生成一次目标，先按训练顺序计算 `Q0 + 0.25 * action`，再按 `q_sdk[WYS_FROM_SDK] = q_policy` 写入 29 个槽位。MuJoCo 按 SDK 关节名独立查找执行器，每 5 ms 读取一次。策略在模拟总线接受后才提交原始动作历史，匹配训练中的 `env.action_manager.action`。传给驱动器的目标角另行记录。
+- 模拟状态、深度和遥控器的有效期分别为 40、150、200 ms。模拟总线拒绝重放、倒序和过期数据，目标连续 40 ms 未更新即触发故障。无效数据、使能释放或姿态保护触发时清空目标和推理历史，锁定故障并结束仿真。重连不会恢复策略。第 2 节单元测试注入这些异常。正常演示使用同一仿真时钟，Python 卡顿时仿真也暂停，不能验证真实通信延迟或独立硬件保护。
+
+### 3.2 对照关节限幅对步态的影响
+
+默认 `--targets reference` 沿用原仿真驱动目标并审计越界量。`--targets limited` 将目标裁剪到当前 MuJoCo XML 的关节范围。两种模式都保留仿真关节和力矩约束。模型范围与容差仅用于离线对照，没有针对这台 G1 标定。
+
+```bash
+python -m deploy.sim2sim --targets reference --stairs 4 --rise .15 --output outputs/control_v1/ref15
+python -m deploy.sim2sim --targets limited --command 0 0 0 --output outputs/control_v1/zero
+python -m deploy.sim2sim --targets limited --output outputs/control_v1/flat
+python -m deploy.sim2sim --targets limited --stairs 4 --rise .10 --output outputs/control_v1/stairs10
+python -m deploy.sim2sim --targets limited --stairs 4 --rise .15 --output outputs/control_v1/stairs15
+```
+
+每组 CPU 单次 8 秒，共 400 个策略步，初始姿态相同。结果仅供回归定位。
+
+| 模式与地形 | 终点 x / y / z（m） | 原始目标越界帧数 | 单个目标最大裁剪量（rad） |
+|---|---|---:|---:|
+| 原始驱动，四级 15 cm | 4.345 / −0.323 / 1.372 | 230 | 0（只记录） |
+| 限幅，平地零指令 | 0.014 / 0.005 / 0.781 | 0 | 0 |
+| 限幅，平地前进 | 4.381 / 0.048 / 0.767 | 127 | 1.032 |
+| 限幅，四级 10 cm | 4.267 / −1.114 / 1.172 | 229 | 2.389 |
+| 限幅，四级 15 cm | 4.080 / 0.154 / 1.367 | 236 | 2.926 |
+
+**重点检查脚踝。** 15 cm 限幅测试中，左踝俯仰目标曾达到 3.450 rad，模型将其限制在 0.524 rad。这是目标值，实际关节角要看 `q`。10 cm 试验末尾横向偏移 1.114 m。跑满时长不能证明限幅后的步态稳定。实机接入之前仍需独立核对驱动模型、允许目标、跟踪误差和足底接触。
+
+`summary.json` 保存状态切换、故障原因、模拟发送次数和越界统计。`out_of_range_targets` 按关节和帧计数，`out_of_range_frames` 按帧去重。`rollout.npz` 中的 `target_raw_sdk`、`target_sdk`、`outside_sdk` 采用 SDK 顺序，`action`、`q`、`dq` 采用策略顺序。下列命令定位最大裁剪处。
+
+```bash
+python - <<'PY'
+from deploy.g1 import SDK_NAMES, WYS_FROM_SDK
+import numpy as np
+with np.load("outputs/control_v1/stairs15/rollout.npz") as r:
+    delta = abs(r["target_raw_sdk"] - r["target_sdk"])
+    i, j = np.unravel_index(delta.argmax(), delta.shape)
+    k = np.flatnonzero(WYS_FROM_SDK == j)[0]
+    print(r["t"][i], SDK_NAMES[j], r["target_raw_sdk"][i,j], r["target_sdk"][i,j], r["q"][i,k])
+PY
+```
+
+### 3.3 对照原始驱动、直接限幅和限幅补偿
+
+本节只在完整仓库的工作站上运行。默认仍为 `reference`。新增 `--targets compensated` 是 MuJoCo 实验，不会向 G1 发布消息。不要把仿真补偿量直接发给实机。
+
+训练侧见 `stepjepa/fpm/assets/__init__.py` 和 `stepjepa/fpm/env_cfg.py`。本次将训练配置中的 29 个关节按名称与 MuJoCo 对应，标称默认角、刚度、阻尼、转子惯量和力矩限值一致。训练 USD 与 XML 关节位置上下限差值最大约 0.000002 rad。训练中的增益、摩擦和质量随机化没有在此复现。MuJoCo 也没有逐关节复现 PhysX 速度限制。此核对不代表两种求解器或真实传动机构等价。
+
+以左踝俯仰为例，标称刚度 28.501 N·m/rad，阻尼 1.814 N·m·s/rad，执行器范围 ±50 N·m。位置目标是 PD 驱动的输入。裁剪过大的目标会改变驱动力，即使当前关节还远没有到达限位。第 3.2 节 15 cm 直接限幅记录的 4.04 s，实际关节角为 −0.482 rad，速度为 −2.836 rad/s。按相同状态计算，原始目标产生 117.20 N·m 的未饱和 PD 请求，力矩限幅后为 50.00 N·m。直接裁剪目标角会得到 33.80 N·m。该次仿真实际施加的是 33.80 N·m。
+
+补偿实验将位置目标限制在 XML 范围内，再向同一仿真执行器的仿射偏置项加入因裁剪缺失的比例项。偏置和总输出分别受力矩限值约束。若偏置先饱和，补偿可能不完全。没有叠加独立的外力。公式中的 `q`、`dq` 是每个 5 ms 物理步开始时的角度和角速度。
+
+```text
+r = Q0 + 0.25 * action
+b = clip(r, q_min, q_max)
+bias = clip(Kp * (r - b), -T, T)
+tau = clip(Kp * (b - q) - Kd * dq + bias, -T, T)
+```
+
+复现 3 种处理的四级阶梯对照，保持权重、地形、初始姿态、动作历史和指令不变。
+
+```bash
+for mode in reference limited compensated; do
+    python -m deploy.sim2sim --targets "$mode" --stairs 4 --rise .10 --output "outputs/drive_audit/stairs10/$mode"
+    python -m deploy.sim2sim --targets "$mode" --stairs 4 --rise .15 --output "outputs/drive_audit/stairs15/$mode"
+    python -m deploy.sim2sim --targets "$mode" --stairs 4 --rise .15 --command .8 0 0 --output "outputs/drive_audit/fast15/$mode"
+done
+```
+
+下表为每种设置各一次 8 秒 CPU 闭环仿真。每行以同一时刻的原始策略骨盆位置为基准，取 400 个策略步中三维欧氏距离的最大值。零指令使用 `--command 0 0 0`，摇杆演示沿用第 3.1 节。
+
+| 场景 | 直接裁剪最大轨迹差 | 加入补偿最大轨迹差 |
+|---|---:|---:|
+| 平地零指令 | 0 | 0 |
+| 平地前进 0.6 m/s | 6.63 cm | < 0.001 cm |
+| 摇杆演示 | 5.14 cm | < 0.001 cm |
+| 10 cm 楼梯，指令 0.6 m/s | 97.24 cm | < 0.001 cm |
+| 15 cm 楼梯，指令 0.6 m/s | 54.85 cm | < 0.001 cm |
+| 15 cm 楼梯，指令 0.8 m/s | 49.62 cm | 9.31 cm |
+
+`summary.json` 的 `drive` 字段给出同状态下的力矩差。每一步只实际运行选定驱动，另外两种用相同的当前角度和速度计算。三次独立闭环才用于比较轨迹。快走上楼的补偿实验中，左踝俯仰有两个物理步的力矩误差超过 0.000001 N·m，最大 4.14 N·m。保留偏置上限。以上结果只衡量与参考仿真的一致性。
+
+`rollout.npz` 的 `drive_q_sdk`、`drive_dq_sdk`、`tau_raw_pd`、`tau_reference`、`tau_limited`、`tau_compensated` 和 `tau_applied` 按 [策略步, 物理子步, SDK 关节] 排列。最后一项来自 MuJoCo 的 `qfrc_actuator`，不含接触力和限位约束力。`bias_nm_sdk` 按 [策略步, SDK 关节] 排列。可参考 [MuJoCo 仿射驱动模型](https://mujoco.readthedocs.io/en/stable/computation/index.html#actuation-model) 和 [力矩限制](https://mujoco.readthedocs.io/en/stable/modeling.html#force-limits)。
+
+### 3.4 可选的 SDK2 离线消息格式检查
+
+本项需要完整仓库、G1 模型、C++17 和 Unitree SDK2 C++。环境变量 `SDK` 指向本地 SDK2 根目录。以下为 Linux x86_64 示例，先完成第 3.3 节仿真。
+
+```bash
+set -o pipefail
+LIB="${SDK:?请先设置 SDK}/thirdparty/lib/x86_64"
+g++ -std=c++17 -O2 stepjepa/tests/sdk2_roundtrip.cpp \
+  -I"$SDK/include" -I"$SDK/thirdparty/include" -I"$SDK/thirdparty/include/ddscxx" \
+  -L"$SDK/lib/x86_64" -L"$LIB" -lunitree_sdk2 -lddscxx -lddsc -pthread \
+  -o outputs/drive_audit/sdk2_roundtrip
+PYTHONPATH=. python stepjepa/tests/sdk2_samples.py outputs/drive_audit/*/compensated/rollout.npz | \
+  LD_LIBRARY_PATH="$LIB:${LD_LIBRARY_PATH:-}" outputs/drive_audit/sdk2_roundtrip
+```
+
+工具仅在进程内检查 HG LowCmd 的 CDR 编解码，29 个关节按 SDK 顺序填入测试数值，最后 6 个槽位、全部模式字段和 CRC 保留初始零值。没有创建 DDS 节点。输出报告帧数和四项 float32 转换误差。该检查无法验证实机 PR 关节映射、CRC、控制权、网络时延、物理限位或掉线行为。Orin 只读包不包含这些控制和编解码测试。
+
 ## 4. 现在就准备好 Orin 部署包
 
 在工作站仓库根目录执行。默认打包仓库附带的完整样例，无需运行第 3 节。
@@ -232,6 +348,8 @@ python3 -m deploy.replay sample --device cuda:0 | tee replay_cuda.log
 
 ## 6. 确认 ROS 2、G1 和相机话题
 
+默认使用 ROS 2 接收关节和 IMU。如果直接使用 SDK2 接收，请先看第 6.4 节。
+
 ### 6.1 Orin 上准备两个终端
 
 每个 ROS 终端都需要加载相同的 ROS 2 与宇树消息环境。优先使用实验室已验证的启动脚本。下面以已经配置过的 `~/unitree_ros2/setup.sh` 为例。若脚本尚未配置，先核实它使用的 ROS 发行版、工作空间与 DDS 网卡，不能直接照抄其他机器的网卡名。
@@ -295,6 +413,69 @@ ros2 topic echo "$INFO" --once
 | 时间 | 相机、里程计和 Orin 必须处在同一 ROS 时间基准。LowState 没有标准消息头，这里使用本机接收时刻近似关节采样时刻 |
 
 静止模式只需要前三个话题，缺少 `/odom` 可以先做第 7 节。相机帧率低于 50 Hz 时可能连续使用同一帧。策略按 50 Hz 调度不代表相机也采到了 50 个独立画面。
+
+### 6.4 可选的 SDK2 直接读关节和 IMU
+
+默认仍使用 ROS 2 的 `/lowstate`。已有稳定 ROS 状态源时不用更换。若希望直接验证 G1 与 Orin 之间的 SDK2 通路，可以选此入口。它只替换关节和骨盆 IMU 的来源。头部深度、内参、运动里程计及可选摇杆仍按原有 ROS 2 路径处理。此时可跳过第 6.1–6.3 节中仅涉及 `unitree_hg` 和 `$LOW` 的 ROS 检查。
+
+**先核实硬件。** 只适用于已经确认的 G1 29 自由度 PR 配置。消息有 35 个槽位，不足以证明当前机器人具备 29 个可用关节。核实当前固件的关节索引、IMU 安装方向、机器人网卡与网络隔离，现场只能有一个目标机器人的状态源。接收器固定订阅 DDS domain 0 的 `rt/lowstate`。不获取控制权，不修改运动模式，不发布电机指令。机载打包只带接收器源码，SDK 和可执行文件需要在 Orin 本机准备。
+
+**编译接收器。** 使用与机器人匹配的 [Unitree SDK2 C++ 源码](https://github.com/unitreerobotics/unitree_sdk2)。以下命令在解压后的 `stepjepa_orin/` 根目录执行。将 `SDK` 改为已有源码的绝对路径。若需要获取源码，可在核对版本后用 `git clone https://github.com/unitreerobotics/unitree_sdk2.git "$HOME/unitree_sdk2"`。工作站 x86_64 上构建的二进制不能复制到 Orin。
+
+```bash
+SDK="$HOME/unitree_sdk2"
+uname -m
+cmake --version
+test -e "$SDK/include/unitree/idl/hg/LowState_.hpp"
+test -e "$SDK/lib/$(uname -m)/libunitree_sdk2.a"
+cmake -S deploy/sdk2 -B outputs/sdk2 -DSDK2_ROOT="$SDK" -DCMAKE_BUILD_TYPE=Release -DSTEPJEPA_LOOPBACK=OFF
+cmake --build outputs/sdk2 --target stepjepa_state -j2
+ldd outputs/sdk2/stepjepa_state | grep -E 'ddsc|not found'
+```
+
+需要 CMake 3.16 以上及 C++17。若 `ldd` 出现 `not found`，先修复 SDK 库路径。编译结果引用该 SDK 的本机架构动态库，移动 SDK 目录后重新配置并构建。
+
+**只检查状态通路。** 现场确认机器人处于稳定静止状态。在 `ip -br addr` 中查找接入机器人网络的真实网卡名。这里不预设网卡。此步不依赖 ROS、PyTorch 或相机，只需要 Python、NumPy 和已编译的接收器。
+
+```bash
+ip -br addr
+read -r -p 'G1 network interface: ' IFACE
+set -o pipefail
+python3 -m deploy.sdk2_state --interface "$IFACE" --seconds 15 2>&1 | tee sdk2_state.log
+```
+
+检查 `READ ONLY`、`frames`、`tick`、`machine` 和 `pipe_delay_p95_ms`。最后一个数只计算最近最多 2000 个有效状态从本机 SDK 回调到 Python 接收的管道延时，不含网络传输、推理与电机响应。保存日志时一并记录机器人固件、SDK 版本和实际网卡。
+
+| 提示 | 下一步 |
+|---|---|
+| `No LowState received in 10 s` | 核查网卡、domain 0、目标设备和网络。不要让程序自动切换网卡 |
+| `bad_crc` | 核查 HG 消息版本、SDK 与固件，保留报错。不要跳过校验 |
+| `not_PR`、`machine_changed` | 核实关节模式及状态来源，排查多设备混流 |
+| `duplicate_or_old_tick` | 核查时序、重启、状态发布者。正常 32 位 tick 回绕已处理 |
+| `invalid_joint`、`invalid_gyro`、`invalid_quaternion` | 先检查传感器数据与坐标配置 |
+| `timeout`、`interrupted`、`stalled` | 检查网络掉线、系统调度及 Python 消费延迟。排除问题后手动重启 |
+
+**接入原有静止影子推理。** 前一步结束后，加载第 6 节 ROS 环境并确认 `DEPTH`、`INFO`、`IFACE`。保持 ROS 使用系统时钟，禁用仿真时间。原始相机画面及内参必须已经发布。
+
+```bash
+python3 -m deploy.orin_shadow --stationary --sdk2-interface "$IFACE" \
+  --depth "$DEPTH" --info "$INFO" --device cuda:0 --port 8765 --seconds 60 \
+  2>&1 | tee sdk2_stationary.log
+```
+
+按第 7.2 节查看网页。第 8–9 节也可以把 `--lowstate "$LOW"` 替换为 `--sdk2-interface "$IFACE"`，二者互斥。运动状态下依然需要实测的头部外参和骨盆里程计。SDK2 的 `tau_est` 是反馈字段，不参与策略推理。
+
+接收器按本机单调时钟标记到达时间，Python 扣除管道延时后对齐 ROS 时间。该时间只能近似关节采样时刻。影子推理仍要求最近状态不超过 20 ms，曝光附近状态相差不超过 12 ms。连续 250 ms 无有效状态、数据损坏或读进程异常时，SDK2 路径退出并需要手动排查。退出影子推理不会停止任何外部控制器。
+
+**工作站可选回环。** 以下只适用于完整仓库。在独立的工作站进程中构建测试程序。程序固定使用本机 `lo`、DDS domain 137 和按进程隔离的测试话题。状态与测试命令在同一参与者内回环，所有命令槽位保持禁用，不会使用实际电机话题。
+
+```bash
+cmake -S deploy/sdk2 -B outputs/sdk2 -DSDK2_ROOT="$SDK" -DCMAKE_BUILD_TYPE=Release -DSTEPJEPA_LOOPBACK=ON
+cmake --build outputs/sdk2 -j2
+PYTHONPATH="$PWD/stepjepa:$PWD" python -m unittest discover -s stepjepa/tests -p test_sdk2_bridge.py -v
+```
+
+确认输出包含 `400 pairs`，不能只看末行的 OK，未构建测试程序时此项会跳过。使用样例的关节和 IMU 经 SDK2 回环，同时从同一记录读取深度与骨盆速度，重新计算 400 帧策略动作。此项没有测量跨机器网络或 Orin 实时性。与第 3.4 节不同，本项校验 SDK2 状态和测试命令的 CRC。校验规则依据[宇树 G1 官方示例](https://github.com/unitreerobotics/unitree_sdk2/blob/main/example/g1/low_level/g1_dual_arm_example.cpp)，无需运行该示例。
 
 ## 7. 静止实机检查与远程看图
 

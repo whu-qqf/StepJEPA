@@ -24,7 +24,8 @@ def replay(root, device):
             rotation(qpos[3:7]), *[trace[name][i] for name in ("angular", "linear", "q", "dq")]
         )
         start = time.perf_counter()
-        result = model.step(trace["metres"][i], state, config["command"])
+        command = trace["command"][i] if "command" in trace else config["command"]
+        result = model.step(trace["metres"][i], state, command)
         times.append((time.perf_counter() - start) * 1000)
         for key in errors:
             errors[key].append(abs(result[key] - trace[key][i]))

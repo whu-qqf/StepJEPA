@@ -2,6 +2,7 @@
 
 import argparse
 from collections import deque
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import threading
@@ -14,6 +15,7 @@ import torch
 from .g1 import DT, Head, Inference, K64, State, WYS_FROM_SDK, rotation
 from .monitor import LiveView
 from .joystick import TOPIC, Receiver
+from .sdk2_state import READER, Reader
 
 
 class NotReady(Exception):
@@ -133,7 +135,7 @@ class Samples:
         return read_depth(image, info, maps), state, decode_lowstate(pose, velocity), now - shot
 
 
-def stream(args, node, samples, policy, view, executor, remote=None):
+def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None):
     start = time.monotonic()
     deadline = start
     last_good = None
@@ -146,6 +148,8 @@ def stream(args, node, samples, policy, view, executor, remote=None):
     while executor.is_alive() and node.context.ok():
         time.sleep(max(0.0, deadline - time.monotonic()))
         now = time.monotonic()
+        if sdk2 is not None:
+            sdk2.check()
         if args.seconds and now - start >= args.seconds:
             break
         deadline += DT
@@ -228,9 +232,13 @@ def main():
     )
     p.add_argument("--depth", default="/camera/camera/depth/image_rect_raw")
     p.add_argument("--info", default="/camera/camera/depth/camera_info")
-    p.add_argument("--lowstate", default="/lowstate")
+    joints = p.add_mutually_exclusive_group()
+    joints.add_argument("--lowstate", default="/lowstate")
+    joints.add_argument("--sdk2-interface", metavar="IFACE", help="Use the read-only SDK2 G1 receiver")
     p.add_argument("--odom", default="/odom")
     args = p.parse_args()
+    if args.sdk2_interface is not None and (not args.sdk2_interface or not READER.is_file()):
+        p.error("SDK2 requires an interface and a built outputs/sdk2/stepjepa_state")
     if args.stationary and (args.joystick is not None or any(args.command)):
         p.error("Static inspection requires zero command")
     if not args.stationary and not args.head:
@@ -238,7 +246,6 @@ def main():
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image, CameraInfo
-    from unitree_hg.msg import LowState
     from nav_msgs.msg import Odometry
 
     torch.set_num_threads(1)
@@ -263,11 +270,14 @@ def main():
 
     subscribe(CameraInfo, args.info, samples.calibrate)
     subscribe(Image, args.depth, lambda msg: samples.append(samples.images, stamp(msg), msg))
-    subscribe(
-        LowState,
-        args.lowstate,
-        lambda msg: samples.append(samples.joints, node.get_clock().now().nanoseconds * 1e-9, msg),
-    )
+
+    def on_joint(age, msg):
+        samples.append(samples.joints, node.get_clock().now().nanoseconds * 1e-9 - age, msg)
+
+    if not args.sdk2_interface:
+        from unitree_hg.msg import LowState
+
+        subscribe(LowState, args.lowstate, lambda msg: on_joint(0, msg))
     if not args.stationary:
         subscribe(Odometry, args.odom, lambda msg: samples.append(samples.odometry, stamp(msg), msg))
     remote = None
@@ -278,7 +288,10 @@ def main():
     executor = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     executor.start()
     try:
-        stream(args, node, samples, policy, view, executor, remote)
+        if args.sdk2_interface and node.get_parameter("use_sim_time").value:
+            raise ValueError("SDK2 needs the system clock, disable ROS simulated time")
+        with (Reader(args.sdk2_interface, on_joint) if args.sdk2_interface else nullcontext()) as sdk2:
+            stream(args, node, samples, policy, view, executor, remote, sdk2)
     except KeyboardInterrupt:
         pass
     finally:

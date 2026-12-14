@@ -45,7 +45,11 @@ Replay the included 400-frame staircase recording with Python, NumPy, SciPy and 
 python -m deploy.replay deploy/sample --device cpu
 ```
 
-Run `bash deploy/package_orin.sh` in the repository root to create `outputs/stepjepa_orin.tar.gz` with the read-only adapter, models, both guides and sample. The robot adapter never publishes motor commands.
+Run `bash deploy/package_orin.sh` in the repository root to create `outputs/stepjepa_orin.tar.gz` with the read-only adapter, models, both guides and sample. The packaged shadow adapter never publishes motor commands.
+
+The full checkout contains a separate experimental G1-29 supported-rig controller in `deploy/rig.py`. The native publisher is excluded from default builds. It can energize motors even during alignment and has not been tested on hardware. See `deploy/G1_RIG_zh.md` for offline checks and limitations.
+
+The InstinctLab G1-29 stand export is included in `deploy/stand_onboard.zip`. The optional dual-policy adapter loads the two checked ONNX graphs directly from the ZIP with ONNX Runtime. To verify and load the graphs offline, run `python -c 'from deploy.stand import Stand; Stand()'`. The read-only Orin archive excludes this controller and its weights.
 
 The checked in deployment bundle runs without Isaac Sim. Start with [`deploy/README.md`](deploy/README.md) for its input layout, coordinate conventions, and TorchScript export command.
 

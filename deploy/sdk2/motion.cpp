@@ -1,0 +1,141 @@
+// Opt-in supported-rig experiment. Never linked into the shadow executable.
+#include "drive.hpp"
+#include <unitree/robot/b2/motion_switcher/motion_switcher_client.hpp>
+#include <unitree/robot/channel/channel_publisher.hpp>
+#include <unitree/robot/channel/channel_subscriber.hpp>
+#include <atomic>
+#include <csignal>
+#include <iostream>
+#include <mutex>
+#include <thread>
+#include <net/if.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+using namespace std::chrono_literals;
+namespace {
+volatile std::sig_atomic_t stop = 0;
+void interrupt(int) { stop = 1; }
+
+std::optional<std::string> receive(int fd, int flags) {
+    char data[16384];
+    auto n = recv(fd, data, sizeof(data), flags | MSG_TRUNC);
+    if (n < 0 && (flags & MSG_DONTWAIT) && (errno == EAGAIN || errno == EWOULDBLOCK))
+        return std::nullopt;
+    sj::require(n > 0 && size_t(n) <= sizeof(data), "policy disconnected or malformed packet");
+    return std::string(data, n);
+}
+
+// One motion helper per Linux network namespace. Cannot exclude external publishers.
+int lock_host() {
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    std::strcpy(addr.sun_path + 1, "stepjepa.g1.rig");
+    sj::require(fd >= 0 && !bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)),
+                "another rig session or failed host lock");
+    return fd;
+}
+}
+
+int main(int argc, char** argv) try {
+    if (argc != 4 || std::string(argv[1]) != "--supported-rig" ||
+        !if_nametoindex(argv[2]) || std::string(argv[2]) == "lo") {
+        std::cerr << "Requires the supported-rig supervisor, interface and private socket\n";
+        return 2;
+    }
+    std::signal(SIGINT, interrupt);
+    std::signal(SIGTERM, interrupt);
+    const int fd = std::stoi(argv[3]);
+    int type = 0;
+    socklen_t len = sizeof(type);
+    sj::require(fd >= 3 && !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) &&
+                type == SOCK_SEQPACKET, "bad policy socket");
+    const auto profile = sj::Profile::parse(receive(fd, 0).value());
+    const int session = lock_host();
+    using namespace unitree::robot;
+    ChannelFactory::Instance()->Init(0, argv[2]);
+    b2::MotionSwitcherClient switcher;
+    switcher.SetTimeout(.25f);
+    switcher.Init();
+    sj::Drive drive(profile);
+    std::mutex mutex;
+    std::atomic<bool> failed{false};
+    auto with_drive = [&](auto fn) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (stop || failed) return;
+        try {
+            fn(sj::clock_ns());
+        } catch (const std::exception& e) {
+            failed = true;
+            std::cerr << "Motion stopped: " << e.what() << '\n';
+        }
+    };
+    auto check_mode = [&] {
+        std::string form, name;
+        int status = switcher.CheckMode(form, name);
+        with_drive([&](auto now) { drive.owner(now, status, name); });
+    };
+    check_mode();
+    if (failed || stop) return 3;
+
+    ChannelSubscriber<sj::State> states("rt/lowstate");
+    ChannelSubscriber<sj::Pad> buttons("rt/wirelesscontroller");
+    ChannelPublisher<sj::Command> commands("rt/lowcmd");
+    states.InitChannel([&](const void* ptr) {
+        with_drive([&](auto now) { drive.state(now, *static_cast<const sj::State*>(ptr)); });
+    }, 0);
+    buttons.InitChannel([&](const void* ptr) {
+        with_drive([&](auto now) { drive.remote(now, *static_cast<const sj::Pad*>(ptr)); });
+    }, 0);
+    commands.InitChannel();
+    auto started = sj::clock_ns();
+    auto next = std::chrono::steady_clock::now();
+    int64_t next_request = 0;
+    std::thread monitor([&] {
+        try {
+            while (!stop && !failed) {
+                std::this_thread::sleep_for(100ms);
+                if (!stop && !failed) check_mode();
+            }
+        } catch (...) {
+            failed = true;
+            std::cerr << "Mode check failed\n";
+        }
+    });
+    while (!stop && !failed) {
+        with_drive([&](auto now) {
+            sj::require(drive.phase() != sj::Drive::WAIT || now-started < 60'000*sj::ms,
+                        "rig arming timeout");
+            if (auto response = receive(fd, MSG_DONTWAIT)) drive.reply(now, *response);
+            if (!drive.ready()) {
+                sj::require(now-started < 5'000*sj::ms, "missing state or wireless stream");
+                return;
+            }
+            if (!drive.waiting() && now >= next_request) {
+                auto req = drive.request(now);
+                sj::require(send(fd, req.data(), req.size(), MSG_DONTWAIT | MSG_NOSIGNAL) ==
+                            ssize_t(req.size()), "policy request failed");
+                next_request = next_request ? next_request + 20*sj::ms : now + 20*sj::ms;
+                if (next_request <= now) next_request = now + 20*sj::ms;
+            }
+            if (auto cmd = drive.tick(now)) {
+                sj::require(!stop && sj::clock_ns() - now < 2*sj::ms, "late publication");
+                sj::require(commands.Write(*cmd), "SDK2 write failed");
+            }
+        });
+        next += 2ms;
+        if (next < std::chrono::steady_clock::now()) next = std::chrono::steady_clock::now() + 2ms;
+        std::this_thread::sleep_until(next);
+    }
+    monitor.join();
+    buttons.CloseChannel();
+    states.CloseChannel();
+    commands.CloseChannel();
+    close(session);
+    return failed ? 3 : 0;
+} catch (const std::exception& e) {
+    std::cerr << "Motion unavailable: " << e.what() << '\n';
+    return 4;
+}

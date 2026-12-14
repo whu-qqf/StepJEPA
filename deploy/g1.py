@@ -118,8 +118,17 @@ class Inference:
         self.runtime.reset()
         self.previous = np.zeros(29, dtype=np.float32)
 
-    @torch.inference_mode()
     def step(self, metres, state, command, camera_state=None):
+        out = self.propose(metres, state, command, camera_state)
+        self.commit(out["action"])
+        return out
+
+    def commit(self, action):
+        self.previous = np.asarray(action, dtype=np.float32).copy()
+
+    @torch.inference_mode()
+    def propose(self, metres, state, command, camera_state=None):
+        """Advance perception once. Commit the accepted action or reset before reuse."""
         # State for the camera transform is sampled at exposure, not arrival.
         q, t, affine = state.geometry(self.head)
         if camera_state is not None:
@@ -137,5 +146,4 @@ class Inference:
             np.zeros_like(Q0),
         )
         out = self.runtime.step(depth, actor, fpm, K_CROP, q, t, affine)
-        self.previous = out["action"].cpu().numpy().copy()
         return {name: x.cpu().numpy() for name, x in out.items() if name != "actor_observation"}

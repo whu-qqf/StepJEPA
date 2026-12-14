@@ -105,7 +105,15 @@ def dashboard(f, label="MUJOCO"):
         0.53,
         ACCENT,
     )
-    if "sticks" in f:
+    if "phase" in f:
+        canvas = cv2.copyMakeBorder(canvas, 0, 65, 0, 0, cv2.BORDER_CONSTANT, value=WHITE)
+        vx, vy, wz = f["command"]
+        text(30, 648, f"MOCK   /   {str(f['phase']).upper()}", 0.60, ACCENT)
+        text(310, 648, f"Command   {vx:+.2f}, {vy:+.2f} m/s    {wz:+.2f} rad/s", 0.58)
+        text(820, 648, f"Sim speed   {np.linalg.norm(f['linear'][:2]):.2f} m/s", 0.58)
+        count = np.count_nonzero(f["target_raw_sdk"] != f["target_sdk"])
+        text(1150, 648, f"Clamped joints   {count}/29", 0.56, ACCENT)
+    elif "sticks" in f:
         canvas = cv2.copyMakeBorder(canvas, 0, 65, 0, 0, cv2.BORDER_CONSTANT, value=WHITE)
         text(30, 648, "SHADOW   /   " + f["sticks"].describe(), 0.58, ACCENT)
         text(1110, 648, f"Peak |action|  {np.abs(f['action']).max():.3f}", 0.53, INK)
