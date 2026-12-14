@@ -1,6 +1,6 @@
 # StepJEPA 部署手册｜G1 29 自由度、原装头部深度相机、机载 Orin
 
-**机器人不在身边时，先完成第 1–4 节。** 仓库带一段真实运行 MuJoCo 得到的 400 帧记录。只用 CPU 就能从深度和关节数据重新计算动作、查看地形重建、准备机载包。回放无需下载 G1 模型。
+**机器人不在身边时，先完成第 1–4 节。** 只想试遥控器映射，可直接看[第 9.1 节的离线演示](#91-可选的遥控器输入)。仓库带一段真实运行 MuJoCo 得到的 400 帧记录。只用 CPU 就能从深度和关节数据重新计算动作、查看地形重建、准备机载包。回放无需下载 G1 模型。
 
 **实机部分止于只读观测。** `deploy.orin_shadow` 订阅传感器，计算假想动作，显示重建结果。没有电机发布器、模式切换、遥控器接管或实机行走入口。`--command` 只改变送入网络的速度条件。上楼视频来自仿真。尚未用这台 Orin、原装相机和 G1 联机验证。不要把仿真动作转发到实机。
 
@@ -413,7 +413,83 @@ python3 -m deploy.orin_shadow --head head_measured.json \
 
 `--command` 的顺序为前向速度、左向速度、偏航角速度，单位为 m/s、m/s、rad/s。命令仅供推理，默认是零。上一帧动作由影子策略自身缓存，和实际在用的控制器可能不同。运动画面可用于检验地形是否随姿态产生畸变，无法判断该策略驱动实机时会不会摔倒。
 
-### 日志判读
+### 9.1 可选的遥控器输入
+
+这条路径仿照 Instinct Onboard 的 G1 Parkour 接口读取 [宇树 WirelessController 消息](https://github.com/unitreerobotics/unitree_ros2/blob/master/cyclonedds_ws/src/unitree/unitree_go/msg/WirelessController.msg)。只读程序没有控制权，**宇树原厂控制器或其他订阅者仍可能响应同一只遥控器并驱动机器人**。程序不会拦截这些动作，也没有设置启停按键。现场未确认独立控制器状态前，不要用真实机器人试摇杆。优先使用离线演示。
+
+#### 第一步 · 在没有机器人时核对方向和数值
+
+在仓库根目录或解压后的 `stepjepa_orin/` 目录执行。这里仅使用 Python 标准库，不连接 ROS、相机或机器人，也不运行策略。
+
+```bash
+python3 -m deploy.joystick --demo
+```
+
+输出中的 L 是原始左杆 (lx, ly)，Rx 是原始右杆横轴。后面三个数是给模型的速度条件。依次核对下面五行。
+
+| 演示 | 输入 (lx, ly, rx) | 预期输出 (vx, vy, wz) | 含义 |
+|---|---|---|---|
+| center | (0, 0, 0) | (0, 0, 0) | 回中 |
+| forward | (0, 0.55, 0) | (0.50, 0, 0) | 直行 |
+| left | (−1, 0, 0) | (0, 0.20, 0) | 左移 |
+| turn right | (0, 0, 1) | (0, 0, −1) | 右转 |
+| back | (0, −1, 0) | (0, 0, 0) | 不请求倒退 |
+
+如果提示找不到 `deploy.joystick`，确认 `pwd` 和 `ls deploy/joystick.py`。旧的压缩包不含遥控器入口，请在更新后的仓库执行第 4 节打包步骤，再按第 5 节解压到新目录。
+
+#### 第二步 · 只检查 Orin 收到的遥控器消息
+
+在已加载宇树 ROS 2 环境的终端执行，见第 6.1 节。此步骤无需相机、模型或里程计。G1 本体状态使用 `unitree_hg`，遥控器单独使用 `unitree_go`。
+
+```bash
+ros2 topic list -t | grep -i wireless
+ros2 interface show unitree_go/msg/WirelessController
+python3 -c 'from unitree_go.msg import WirelessController; print(WirelessController)'
+JOY=/wirelesscontroller
+ros2 topic info "$JOY" --verbose
+ros2 topic echo "$JOY" --once --qos-reliability best_effort
+python3 -m deploy.joystick --topic "$JOY"
+```
+
+实际话题名不同时修改 `JOY`。确认消息类型、发布者数量及回中时的轴值。最后一个命令每秒打印约 10 次最新输入，Ctrl+C 退出。程序不通过 LowState 猜测遥控器字节布局。没有合适的独立话题时，仍可使用第 9 节的固定指令验证模型。
+
+#### 第三步 · 将实时摇杆送入影子策略
+
+先按第 7–9 节完成静止检查、相机标定、里程计核对和固定指令测试。结束上一次影子进程，避免端口冲突。以下命令从 Orin 部署包根目录运行，若更换过话题名或骨盆帧名，请替换对应参数。省略 `--joystick` 后的话题名时默认为 `/wirelesscontroller`。该选项与 `--command`、`--stationary` 互斥。
+
+```bash
+set -o pipefail
+python3 -m deploy.orin_shadow --head head_measured.json \
+  --depth /camera/camera/depth/image_rect_raw --info /camera/camera/depth/camera_info \
+  --lowstate /lowstate --odom /odom --pelvis-frame pelvis --device cuda:0 \
+  --joystick /wirelesscontroller --port 8765 --seconds 60 2>&1 | tee joystick_shadow.log
+```
+
+在查看电脑按第 7.2 节建立 SSH 隧道，访问 `http://127.0.0.1:8765/`。网页底部 SHADOW 行显示原始轴值、三维速度指令和 `Peak |action|`。最后一项是 29 维策略动作的最大绝对值，单位为策略单位。三个速度量是模型条件，不能当作实际速度。输入回中后，维持姿态等动作仍可能非零。
+
+#### 映射规则与时间关系
+
+| 输入 | 策略条件 | 范围 |
+|---|---|---|
+| 左杆前后 ly | 前推增加 vx，后拉只将 vx 清零 | 0 至 1 m/s |
+| 左杆左右 lx | vy 取反向，左移为正 | ±0.2 m/s |
+| 右杆左右 rx | wz 取反向，左转为正 | ±1 rad/s |
+
+每步把同一组速度指令写入 99 维 Actor 状态的末三项和 70 维 FPM 状态的第 10–12 项。Actor 当步使用它，FPM 按运行时约定使用上一步缓存。无需手动额外延迟遥控器数据。
+
+每轴先独立应用 0.10 死区，再将剩余行程线性映射到全范围。例如 ly=0.55 对应 vx=0.50 m/s。ry 和按键不参与推理。输入值越界、非有限、初次等待或超过 200 ms 未收到新消息时，本地影子推理暂停，有过有效推理时清空模型历史。该计时只反映本机收包间隔，无法检测上游持续重复发布旧值。暂停推理和摇杆回中都不能当作实机急停。
+
+#### 遥控器排查
+
+| 现象 | 操作 |
+|---|---|
+| `No module named unitree_go` | 在同一个终端核对工作空间与 Python。只安装 `unitree_hg` 不能提供该消息类型 |
+| `Waiting for WirelessController` | 核对话题名、消息类型、发布者、DDS 网卡和域。用第二步的单条消息命令检查接收情况 |
+| `Stale WirelessController stream` | 用 `ros2 topic hz /wirelesscontroller` 检查频率和最大间隔。若间隔常超过 0.2 秒，先检查发布端和调度 |
+| `Expected joystick axes in [-1, 1]` | 核对消息数值和缩放，检查是否出现 NaN 或无穷值。不要把其他设备的整型轴值直接接入 |
+| 能打印遥控器数据但网页无 SHADOW 行 | 确认正在运行的是带 `--joystick` 的新版程序。检查相机、LowState 和里程计是否都有效，第二步的终端工具本身不启动网页 |
+
+### 9.2 日志判读
 
 - `samples` 是推理成功的累计次数。每两秒大约新增 100 次对应接近 50 Hz。推理超出预算时处理频率会降低。
 - `inference P95` 与 `depth age P95` 取最近最多 100 个成功样本。相机年龄为当前 ROS 时间减图像时间戳。实机不会再人为延迟一帧。

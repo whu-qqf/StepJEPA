@@ -105,6 +105,10 @@ def dashboard(f, label="MUJOCO"):
         0.53,
         ACCENT,
     )
+    if "sticks" in f:
+        canvas = cv2.copyMakeBorder(canvas, 0, 65, 0, 0, cv2.BORDER_CONSTANT, value=WHITE)
+        text(30, 648, "SHADOW   /   " + f["sticks"].describe(), 0.58, ACCENT)
+        text(1110, 648, f"Peak |action|  {np.abs(f['action']).max():.3f}", 0.53, INK)
     return canvas
 
 

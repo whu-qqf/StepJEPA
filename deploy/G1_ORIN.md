@@ -79,6 +79,29 @@ python3 -m deploy.orin_shadow --head head_measured.json --odom /odom --command 0
 
 Camera and odometry stamps must use the same ROS clock as the node. LowState has no ROS header, so local receipt time approximates the joint sample time. Each 50 Hz tick uses the latest depth and the nearest recorded pose at exposure, with the current pose for the foothold transform. Slower cameras can supply the same image on successive ticks. There is no added synthetic image delay. The program rejects depth older than 80 ms, joints older than 20 ms, exposure-pose mismatch above 12 ms, or odometry older than 60 ms. These are diagnostic cutoffs, not guarantees of training-time alignment. Interrupted streams reset history. Repeated resets or excessive depth age invalidate temporal interpretation.
 
+### Optional read-only joystick input
+
+Run `python3 -m deploy.joystick --demo` without ROS or hardware. On Orin, verify the ROS 2 topic type `unitree_go/msg/WirelessController`, then use `python3 -m deploy.joystick --topic /wirelesscontroller` for diagnostics. Other controllers can still act on this same remote. Reading its messages does not disable physical motion.
+
+For moving shadow inference only, replace `--command 0.3 0 0` with `--joystick /wirelesscontroller`. The three inputs (ly, −lx, −rx) use an independent 0.10 deadband and continuous scaling to [0, 1] m/s, ±0.2 m/s, and ±1 rad/s. Reverse input sets only the forward component to zero. Buttons are ignored. Invalid data or receipt gaps over 200 ms pause shadow inference and clear active history. This is not a physical stop mechanism.
+
+From the package root, first check that the optional message type is installed and published.
+
+```bash
+ros2 interface show unitree_go/msg/WirelessController
+ros2 topic info /wirelesscontroller --verbose
+python3 -m deploy.joystick --topic /wirelesscontroller
+```
+
+The reader prints axes only. Quit with Ctrl+C. After confirming the calibrated head transform, pelvis odometry and existing sensor topics from sections 2–4, start the shadow dashboard.
+
+```bash
+python3 -m deploy.orin_shadow --head head_measured.json --odom /odom \
+  --joystick /wirelesscontroller --device cuda:0 --port 8765 --seconds 60
+```
+
+A positive ly of 0.55 maps to 0.50 m/s forward. Negative lx and rx request left translation and left yaw. The dashboard reports the three requested velocities and the largest absolute policy action. These values are model inputs and outputs. No actual speed is measured by this display. The `--stationary` and `--command` flags cannot be used with `--joystick`. A missing or timed-out stream pauses inference until fresh valid data arrives. Receipt checks cannot detect repeated stale values from an upstream publisher.
+
 ## 5. Generate a fresh MuJoCo recording on a workstation
 
 From the repository root with PyTorch, NumPy, SciPy, OpenCV and MuJoCo (tested with 3.11.0), run

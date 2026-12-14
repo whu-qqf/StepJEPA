@@ -3,6 +3,7 @@
 from types import SimpleNamespace as NS
 import time
 import unittest
+from unittest.mock import patch
 import urllib.request
 import urllib.error
 
@@ -12,7 +13,8 @@ import torch
 
 from deploy.g1 import Q0, WYS_FROM_SDK, K64, Inference, NAMES, Head
 from deploy.orin_shadow import Samples, NotReady, decode_lowstate
-from deploy.monitor import LiveView, SIZE
+from deploy.monitor import LiveView, SIZE, dashboard
+from deploy.joystick import Receiver, Sticks
 
 
 def state():
@@ -90,6 +92,37 @@ class BridgeTests(unittest.TestCase):
         low.mode_pr = 1
         with self.assertRaises(ValueError):
             decode_lowstate(low, np.zeros(3))
+
+    def test_remote(self):
+        self.assertEqual(Sticks(0.1, -1, -0.09).command(), (0, 0, 0))
+        self.assertEqual(Sticks(-1, 1, -1).command(), (1, 0.2, 1))
+        self.assertEqual(Sticks(1, 0, 1).command(), (0, -0.2, -1))
+        receiver = Receiver()
+        with self.assertRaises(ValueError):
+            receiver.read()
+        with patch("deploy.joystick.time.monotonic", side_effect=[1.0, 1.05, 1.25]):
+            receiver.receive(NS(lx=0, ly=0.55, rx=0))
+            self.assertAlmostEqual(receiver.read().command()[0], 0.5)
+            with self.assertRaisesRegex(ValueError, "Stale"):
+                receiver.read()
+        for invalid in [float("nan"), 1.1, float("inf")]:
+            receiver.receive(NS(lx=invalid, ly=1, rx=0))
+            with self.assertRaises(ValueError):
+                receiver.read()
+
+    def test_remote_policy_inputs(self):
+        torch.set_num_threads(1)
+        policy = Inference("cpu", 0)
+        z, now, pose, _ = mock_samples().aligned(1.031, True, "pelvis")
+        sticks = Sticks(-0.55, 0.55, 1)
+        frame = policy.step(z, now, sticks.command(), pose)
+        np.testing.assert_allclose(policy.runtime._state[-1][-3:], [0.5, 0.1, -1])
+        np.testing.assert_allclose(policy.runtime._previous_fpm_state[9:12], [0.5, 0.1, -1])
+        image = dashboard(dict(t=0.1, inference_ms=1.0, sticks=sticks, **frame), "OFFLINE")
+        self.assertGreater(image.shape[0], SIZE[1])
+        policy.reset()
+        still = policy.step(z, now, [0] * 3, pose)
+        self.assertGreater(np.max(abs(still["action"] - frame["action"])), 1e-5)
 
     def test_shadow_dashboard(self):
         torch.set_num_threads(1)

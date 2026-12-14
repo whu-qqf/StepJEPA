@@ -13,6 +13,7 @@ import torch
 
 from .g1 import DT, Head, Inference, K64, State, WYS_FROM_SDK, rotation
 from .monitor import LiveView
+from .joystick import TOPIC, Receiver
 
 
 class NotReady(Exception):
@@ -132,7 +133,7 @@ class Samples:
         return read_depth(image, info, maps), state, decode_lowstate(pose, velocity), now - shot
 
 
-def stream(args, node, samples, policy, view, executor):
+def stream(args, node, samples, policy, view, executor, remote=None):
     start = time.monotonic()
     deadline = start
     last_good = None
@@ -154,6 +155,12 @@ def stream(args, node, samples, policy, view, executor):
             depth, state, exposure, age = samples.aligned(
                 node.get_clock().now().nanoseconds * 1e-9, args.stationary, args.pelvis_frame
             )
+            sticks = None
+            if remote is not None:
+                try:
+                    sticks = remote.read()
+                except ValueError as exc:
+                    raise NotReady(str(exc)) from exc
         except NotReady as exc:
             if last_good is not None:
                 policy.reset()
@@ -168,12 +175,15 @@ def stream(args, node, samples, policy, view, executor):
             resets += 1
         last_good = now
         tick = time.monotonic()
-        out = policy.step(depth, state, args.command, exposure)
+        command = sticks.command() if sticks is not None else args.command
+        out = policy.step(depth, state, command, exposure)
         elapsed = 1000 * (time.monotonic() - tick)
         count += 1
         durations.append(elapsed)
         ages.append(age * 1000)
         if count % 5 == 1:
+            if sticks is not None:
+                out["sticks"] = sticks
             view.publish(dict(t=now - start, inference_ms=elapsed, age_ms=age * 1000, **out), label)
         if now - last_report >= 2:
             print(
@@ -201,7 +211,15 @@ def main():
         "--head", type=Path, help="JSON with xyz and wxyz for depth FLU relative to torso_link"
     )
     p.add_argument("--pelvis-frame", default="pelvis")
-    p.add_argument(
+    source = p.add_mutually_exclusive_group()
+    source.add_argument(
+        "--joystick",
+        nargs="?",
+        const=TOPIC,
+        metavar="TOPIC",
+        help="Read-only Unitree WirelessController for moving shadow observations",
+    )
+    source.add_argument(
         "--command",
         type=float,
         nargs=3,
@@ -213,7 +231,7 @@ def main():
     p.add_argument("--lowstate", default="/lowstate")
     p.add_argument("--odom", default="/odom")
     args = p.parse_args()
-    if args.stationary and any(args.command):
+    if args.stationary and (args.joystick is not None or any(args.command)):
         p.error("Static inspection requires zero command")
     if not args.stationary and not args.head:
         p.error("Supply a measured --head for moving observations")
@@ -252,10 +270,15 @@ def main():
     )
     if not args.stationary:
         subscribe(Odometry, args.odom, lambda msg: samples.append(samples.odometry, stamp(msg), msg))
+    remote = None
+    if args.joystick is not None:
+        remote = Receiver()
+        remote.subscribe(node, args.joystick)
+        print("Shadow input only. Other controllers may still act on the sticks.", flush=True)
     executor = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
     executor.start()
     try:
-        stream(args, node, samples, policy, view, executor)
+        stream(args, node, samples, policy, view, executor, remote)
     except KeyboardInterrupt:
         pass
     finally:

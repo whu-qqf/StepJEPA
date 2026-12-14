@@ -10,7 +10,7 @@ trap 'rm -rf -- "$temp"' EXIT
 root="$temp/stepjepa_orin"
 mkdir -p "$root"/{sample,deploy/stepjepa/weights}
 cp "$sample"/{summary.json,rollout.npz} "$root/sample/"
-cp deploy/{__init__.py,G1_ORIN.md,G1_ORIN_zh.md,g1.py,observations.py,monitor.py,orin_shadow.py,replay.py} "$root/deploy/"
+cp deploy/{__init__.py,G1_ORIN.md,G1_ORIN_zh.md,g1.py,joystick.py,observations.py,monitor.py,orin_shadow.py,replay.py} "$root/deploy/"
 cp deploy/stepjepa/{__init__.py,runtime.py} "$root/deploy/stepjepa/"
 cp deploy/stepjepa/weights/{actor.ts,bev_sru.ts,bev_sru_cuda.ts,foothold_predictor.ts} "$root/deploy/stepjepa/weights/"
 cp stepjepa/LICENSE "$root/"
