@@ -28,6 +28,11 @@ class TransportTests(unittest.TestCase):
         ns, sample = decode_record(line(20))
         self.assertEqual((ns, sample.tick, sample.mode_machine), (20, 21, 5))
         self.assertEqual(len(sample.motor_state), 29)
+        self.assertIsNone(sample.imu_state.accelerometer)
+        sj2 = line(20).replace("SJ1", "SJ2").strip() + " 1 2 3"
+        np.testing.assert_array_equal(decode_record(sj2)[1].imu_state.accelerometer, [1, 2, 3])
+        with self.assertRaises(ValueError):
+            decode_record(sj2[:-1] + "nan")
         for bad in (line(0)[:-6], line(-1), line(0).replace(" 1 ", " nan "), line(0).replace(" 1 ", " 0 ")):
             with self.assertRaises(ValueError):
                 decode_record(bad)
@@ -62,12 +67,13 @@ class TransportTests(unittest.TestCase):
         )
         proc = subprocess.run([LOOP], input=rows.astype("<f4").tobytes(), capture_output=True, timeout=30)
         self.assertEqual(proc.returncode, 0, proc.stderr.decode())
-        records = [decode_record(s) for s in proc.stdout.decode().splitlines() if s.startswith("SJ1 ")]
+        records = [decode_record(s) for s in proc.stdout.decode().splitlines() if s.startswith("SJ2 ")]
         self.assertEqual(len(records), len(q))
         policy = Inference("cpu", 1)
         predictions = []
         for i, (stamp, msg) in enumerate(records):
             self.assertEqual(msg.tick, i + 1)
+            np.testing.assert_allclose(msg.imu_state.accelerometer, [.1, -.2, 9.81])
             if i:
                 self.assertGreater(stamp, records[i - 1][0])
             state = decode_lowstate(msg, data["linear"][i])

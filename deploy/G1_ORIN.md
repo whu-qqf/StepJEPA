@@ -49,7 +49,7 @@ Override topic names with `--depth`, `--info`, `--lowstate`, and `--odom` as nee
 
 ### Optional native G1 state receiver
 
-For an independently verified G1-29 in PR coordinates, the SDK2 C++ receiver subscribes to `rt/lowstate` in DDS domain 0. It provides joint and pelvis IMU data only. Keep the other ROS sources, including odometry for moving observations. Never use multiple robots on the same state channel. Set `SDK` to an absolute [Unitree SDK2 checkout](https://github.com/unitreerobotics/unitree_sdk2) compatible with your firmware and `IFACE` to the verified robot interface. Build on the Orin itself from the package root.
+For an independently verified G1-29 in PR coordinates, the SDK2 C++ receiver subscribes to `rt/lowstate` in DDS domain 0. It provides joint and pelvis IMU data only. Keep the other ROS sources, including odometry for the default moving observations. Never use multiple robots on the same state channel. Set `SDK` to an absolute [Unitree SDK2 checkout](https://github.com/unitreerobotics/unitree_sdk2) compatible with your firmware and `IFACE` to the verified robot interface. Build on the Orin itself from the package root.
 
 ```bash
 cmake -S deploy/sdk2 -B outputs/sdk2 -DSDK2_ROOT="${SDK:?set SDK}" -DCMAKE_BUILD_TYPE=Release -DSTEPJEPA_LOOPBACK=OFF
@@ -77,6 +77,17 @@ Open `http://127.0.0.1:8765/` locally. The process listens on loopback. It rende
 Stationary mode assumes zero base linear speed and zero requested velocity. It rejects obvious motion. It defaults to the training head extrinsic, which is only a starting estimate. It cannot measure the actual installation. A large apparent floor slope warrants checking the mounting pitch, optical convention, IMU alignment and timestamps.
 
 ## 4. Moving shadow observations
+
+The default path uses external pelvis-origin odometry. An experimental read-only alternative estimates pelvis COM velocity in body axes from the pelvis IMU and joints. It has only been evaluated in simulation. Rebuild the SDK2 reader to obtain SJ2 records with accelerometer data. Verify PR joints, pelvis IMU alignment, rad/s and specific force in m/s². With the robot stationary, check `python3 -m deploy.sdk2_state --interface "$IFACE" --seconds 15 --rest-model deploy/velocity.pt` before using the camera. The stationary median velocity and speed P95 should be near zero. Check against an independent synchronized reference during motion. With measured extrinsics and the camera running, the shadow command is
+
+```bash
+python3 -m deploy.orin_shadow --sdk2-interface "$IFACE" --head head_measured.json \
+  --velocity-model deploy/velocity.pt --velocity-csv velocity_check.csv --seconds 60
+```
+
+Do not combine this option with `--odom` or `--stationary`. No position estimate is produced. The rig prototype still requires external odometry.
+
+### Default external odometry path
 
 Use a measured transform from **camera FLU to torso_link** with xyz in metres and quaternion WXYZ. The camera origin is the depth optical centre. The columns of the FLU basis in ROS optical coordinates are forward (0,0,1), left (-1,0,0), up (0,-1,0). Compose that change of basis once with the optical-to-torso transform. The runtime handles the per-pixel optical-to-FLU conversion.
 

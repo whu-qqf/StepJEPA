@@ -12,10 +12,11 @@ import cv2
 import numpy as np
 import torch
 
-from .g1 import DT, Head, Inference, K64, State, WYS_FROM_SDK, rotation
+from .g1 import DT, Head, Inference, K64, decode_lowstate, rotation
 from .monitor import LiveView
 from .joystick import TOPIC, Receiver
 from .sdk2_state import READER, Reader
+from .velocity import VelocityEstimator, features
 
 
 class NotReady(Exception):
@@ -71,14 +72,6 @@ def read_depth(image, info, maps):
     return np.minimum(z, 2.5)
 
 
-def decode_lowstate(msg, linear):
-    if len(msg.motor_state) < 29 or getattr(msg, "mode_pr", 0) != 0:
-        raise ValueError("Expected G1-29 pitch/roll (PR) joint coordinates")
-    imu = msg.imu_state
-    joints = np.array([(msg.motor_state[i].q, msg.motor_state[i].dq) for i in WYS_FROM_SDK])
-    return State(rotation(imu.quaternion), np.array(imu.gyroscope), linear, *joints.T)
-
-
 class Samples:
     """Bounded buffers. LowState has no ROS header, so use local receipt time."""
 
@@ -103,7 +96,7 @@ class Samples:
                 self.calibration = info
                 self.key = key
 
-    def aligned(self, now, stationary, pelvis_frame):
+    def aligned(self, now, stationary, pelvis_frame, estimator=None):
         with self.lock:
             if self.calibration is None or not self.images or not self.joints:
                 raise NotReady("Waiting for depth, CameraInfo and LowState")
@@ -120,6 +113,18 @@ class Samples:
             raise NotReady(
                 f"Check clock sync and stream age (depth {(now - shot) * 1000:.0f}, joints {(now - tick) * 1000:.0f} ms)"
             )
+        depth = read_depth(image, info, maps)
+        if estimator is not None:
+            if stationary:
+                raise ValueError("Use only one velocity source")
+            acceleration = getattr(current.imu_state, "accelerometer", None)
+            if acceleration is None:
+                raise ValueError("Missing pelvis accelerometer. Rebuild the SDK2 reader for SJ2")
+            if estimator.last == tick:
+                raise NotReady("Repeated LowState sample")
+            state = decode_lowstate(current, None)
+            state.linear = estimator.step(features(state, acceleration), tick)
+            return depth, state, decode_lowstate(pose, state.linear), now - shot
         if stationary:
             velocity = np.zeros(3)
         else:
@@ -132,10 +137,10 @@ class Samples:
         state = decode_lowstate(current, velocity)
         if stationary and (np.max(abs(state.dq)) > 0.3 or np.linalg.norm(state.angular) > 0.15):
             raise NotReady("Motion detected during stationary calibration")
-        return read_depth(image, info, maps), state, decode_lowstate(pose, velocity), now - shot
+        return depth, state, decode_lowstate(pose, velocity), now - shot
 
 
-def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None):
+def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None, estimator=None, trace=None):
     start = time.monotonic()
     deadline = start
     last_good = None
@@ -145,6 +150,10 @@ def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None):
     count = 0
     resets = 0
     label = "STATIC CHECK" if args.stationary else "ORIN / READ ONLY"
+    if estimator is not None:
+        label = "ESTIMATED VELOCITY / READ ONLY"
+    if trace is not None:
+        trace.write("ros_time_s,vx_m_s,vy_m_s,vz_m_s,resets\n")
     while executor.is_alive() and node.context.ok():
         time.sleep(max(0.0, deadline - time.monotonic()))
         now = time.monotonic()
@@ -155,17 +164,26 @@ def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None):
         deadline += DT
         if deadline < now:
             deadline = now + DT
+        if last_good is not None and now - last_good > DT * 1.75:
+            policy.reset()
+            if estimator is not None:
+                estimator.reset()
+            resets += 1
+            last_good = None
         try:
-            depth, state, exposure, age = samples.aligned(
-                node.get_clock().now().nanoseconds * 1e-9, args.stationary, args.pelvis_frame
-            )
             sticks = None
             if remote is not None:
                 try:
                     sticks = remote.read()
                 except ValueError as exc:
                     raise NotReady(str(exc)) from exc
+            ros_time = node.get_clock().now().nanoseconds * 1e-9
+            depth, state, exposure, age = samples.aligned(
+                ros_time, args.stationary, args.pelvis_frame, estimator
+            )
         except NotReady as exc:
+            if estimator is not None:
+                estimator.reset()
             if last_good is not None:
                 policy.reset()
                 last_good = None
@@ -174,10 +192,10 @@ def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None):
                 print(exc, flush=True)
                 last_report = now
             continue
-        if last_good is not None and now - last_good > DT * 1.75:
-            policy.reset()
-            resets += 1
         last_good = now
+        if trace is not None:
+            vx, vy, vz = state.linear
+            trace.write(f"{estimator.last:.9f},{vx:.7f},{vy:.7f},{vz:.7f},{resets}\n")
         tick = time.monotonic()
         command = sticks.command() if sticks is not None else args.command
         out = policy.step(depth, state, command, exposure)
@@ -193,7 +211,8 @@ def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None):
             print(
                 f"{count} samples, resets={resets}, "
                 f"inference P95={np.percentile(durations, 95):.1f} ms, "
-                f"depth age P95={np.percentile(ages, 95):.1f} ms",
+                f"depth age P95={np.percentile(ages, 95):.1f} ms"
+                + (f", estimated COM m/s={np.round(state.linear, 3)}" if estimator is not None else ""),
                 flush=True,
             )
             last_report = now
@@ -235,10 +254,17 @@ def main():
     joints = p.add_mutually_exclusive_group()
     joints.add_argument("--lowstate", default="/lowstate")
     joints.add_argument("--sdk2-interface", metavar="IFACE", help="Use the read-only SDK2 G1 receiver")
-    p.add_argument("--odom", default="/odom")
+    velocities = p.add_mutually_exclusive_group()
+    velocities.add_argument("--odom", default="/odom")
+    velocities.add_argument("--velocity-model", type=Path, help="Experimental LowState-only COM estimator")
+    p.add_argument("--velocity-csv", type=Path, help="New CSV for shadow estimates in pelvis axes")
     args = p.parse_args()
     if args.sdk2_interface is not None and (not args.sdk2_interface or not READER.is_file()):
         p.error("SDK2 requires an interface and a built outputs/sdk2/stepjepa_state")
+    if args.stationary and args.velocity_model:
+        p.error("--stationary forces zero speed and cannot test --velocity-model")
+    if args.velocity_csv and not args.velocity_model:
+        p.error("--velocity-csv requires --velocity-model")
     if args.stationary and (args.joystick is not None or any(args.command)):
         p.error("Static inspection requires zero command")
     if not args.stationary and not args.head:
@@ -246,7 +272,6 @@ def main():
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image, CameraInfo
-    from nav_msgs.msg import Odometry
 
     torch.set_num_threads(1)
     head = Head()
@@ -258,6 +283,9 @@ def main():
             p.error("Invalid camera translation")
     else:
         print("Using nominal simulation extrinsics for static inspection only.")
+    estimator = VelocityEstimator(args.velocity_model) if args.velocity_model else None
+    if estimator is not None:
+        print("Experimental simulation-trained COM estimate, no odometry, read-only.")
     policy = Inference(args.device, 0, head)
     samples = Samples()
     view = LiveView(args.port)
@@ -278,7 +306,9 @@ def main():
         from unitree_hg.msg import LowState
 
         subscribe(LowState, args.lowstate, lambda msg: on_joint(0, msg))
-    if not args.stationary:
+    if not args.stationary and estimator is None:
+        from nav_msgs.msg import Odometry
+
         subscribe(Odometry, args.odom, lambda msg: samples.append(samples.odometry, stamp(msg), msg))
     remote = None
     if args.joystick is not None:
@@ -291,7 +321,8 @@ def main():
         if args.sdk2_interface and node.get_parameter("use_sim_time").value:
             raise ValueError("SDK2 needs the system clock, disable ROS simulated time")
         with (Reader(args.sdk2_interface, on_joint) if args.sdk2_interface else nullcontext()) as sdk2:
-            stream(args, node, samples, policy, view, executor, remote, sdk2)
+            with (args.velocity_csv.open("x") if args.velocity_csv else nullcontext()) as trace:
+                stream(args, node, samples, policy, view, executor, remote, sdk2, estimator, trace)
     except KeyboardInterrupt:
         pass
     finally:

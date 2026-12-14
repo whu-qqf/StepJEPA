@@ -272,7 +272,7 @@ tar -tzf outputs/stepjepa_orin.tar.gz | head -25
 (cd outputs && sha256sum stepjepa_orin.tar.gz > stepjepa_orin.tar.gz.sha256)
 ```
 
-约 8 MiB，包含只读脚本、4 个推理文件、中英文手册、样例和文件校验清单。包内没有训练检查点、MuJoCo 机器人模型、ROS 环境或 Python 解释器。若要换成你生成的轨迹，使用 `bash deploy/package_orin.sh outputs/stairs15 outputs/local_test.tar.gz`。
+包含只读脚本、4 个策略相关推理文件、速度估计权重、中英文手册、样例和文件校验清单。包内没有优化器、MuJoCo 机器人模型、ROS 环境或 Python 解释器。若要换成你生成的轨迹，使用 `bash deploy/package_orin.sh outputs/stairs15 outputs/local_test.tar.gz`。
 
 **机器人不在身边，可以在电脑上模拟一次解包验收。**
 
@@ -463,7 +463,7 @@ python3 -m deploy.orin_shadow --stationary --sdk2-interface "$IFACE" \
   2>&1 | tee sdk2_stationary.log
 ```
 
-按第 7.2 节查看网页。第 8–9 节也可以把 `--lowstate "$LOW"` 替换为 `--sdk2-interface "$IFACE"`，二者互斥。运动状态下依然需要实测的头部外参和骨盆里程计。SDK2 的 `tau_est` 是反馈字段，不参与策略推理。
+按第 7.2 节查看网页。第 8–9 节也可以把 `--lowstate "$LOW"` 替换为 `--sdk2-interface "$IFACE"`，二者互斥。运动状态下需要实测的头部外参，默认还需骨盆里程计。无里程计的只读实验见第 9 节。SDK2 的 `tau_est` 是反馈字段，不参与策略推理。
 
 接收器按本机单调时钟标记到达时间，Python 扣除管道延时后对齐 ROS 时间。该时间只能近似关节采样时刻。影子推理仍要求最近状态不超过 20 ms，曝光附近状态相差不超过 12 ms。连续 250 ms 无有效状态、数据损坏或读进程异常时，SDK2 路径退出并需要手动排查。退出影子推理不会停止任何外部控制器。
 
@@ -574,7 +574,35 @@ python3 -m deploy.orin_shadow --stationary --head head_measured.json \
 
 ## 9. 运动状态下的影子推理
 
-仅在完成静止检查、外参核对，并且现场已有独立运行的机器人控制器和状态估计器时使用。没有里程计时停在静止检查。此包不估计真实骨盆线速度，也不负责让机器人运动。
+完成静止检查和外参核对，确认机器人由独立控制器管理后，才观察运动数据。下面两条路径互斥，不自动回退。两者都没有电机发布器。实机吊架控制原型 `deploy.rig` 仍要求外部里程计。
+
+**没有里程计时的实验路径**
+
+`deploy/velocity.pt` 在 MuJoCo 上用监督学习训练，只估计骨盆刚体质心在骨盆轴下的三维线速度，不提供位置或完整里程计。估计器使用 50 Hz 的骨盆角速度、重力方向、加速度计比力及 29 个关节的位置与速度。输入不含策略动作、速度命令、相机或接触真值。SDK2 读取器要按 6.4 节重编以输出 SJ2。旧 SJ1 数据只能用于原有检查，缺少加速度时不会填零。
+
+先在机器人确定静止时单独检查，`IFACE` 使用第 6.4 节核实的接口。此步无需 ROS、相机或外参。先确认固件提供的是骨盆 IMU，四元数为 WXYZ，角速度为 rad/s，比力为 m/s²，水平静止时约 [0, 0, 9.81]。该脚本只接收数据，结束接收后才计算估计值。
+
+```bash
+python3 -m deploy.sdk2_state --interface "${IFACE:?set IFACE}" --seconds 15 \
+  --rest-model deploy/velocity.pt
+```
+
+记录三轴速度中位数和速度模长 P95（丢弃开头 1 秒）。静止时应接近零。加速度残差是比力与预期静止比力之差的模长中位数。大于 1 m/s²、时序异常或明显运动会报错，这些是排查门限。检查通过只表明当时数据符合基本假设。它不能检出所有轴向错误、打滑或运动时偏差。
+
+随后按第 6 节加载 ROS 和相机。实际测量的外参文件沿用第 8 节，CSV 必须是新文件。
+
+```bash
+python3 -m deploy.orin_shadow --head head_measured.json \
+  --sdk2-interface "${IFACE:?set IFACE}" --depth "$DEPTH" --info "$INFO" \
+  --velocity-model deploy/velocity.pt --velocity-csv velocity_check.csv \
+  --device cuda:0 --seconds 60
+```
+
+也可将 SDK2 参数换为 `--lowstate "$LOW"`，需要 ROS LowState 含 accelerometer。不要同时指定 `--stationary` 或 `--odom`。CSV 的时间是 LowState 在本机的接收时刻（ROS 时钟），后面是 vx、vy、vz 和重置次数。运动中应与独立参考系统同步对照，包括起停、转向、上下台阶和打滑。若参考系统给出骨盆原点在骨盆轴下的速度，先用 `v_com = v_origin + omega × r_com` 换到同一点，仿真中 r_com 约为 [0, 0, −0.07605] m，实物需核实。模型输出已经在质心处，不能再补一次。不得把估计值冒充骨盆原点里程计发布。尚未完成实机精度或稳定性验证。
+
+**默认外部里程计路径**
+
+以下命令沿用原有骨盆原点速度约定。
 
 ```bash
 ros2 topic info "$ODOM" --verbose

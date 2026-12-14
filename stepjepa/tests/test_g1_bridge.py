@@ -1,5 +1,6 @@
 """Offline checks of read-only G1 adapters and diagnostic displays."""
 
+from pathlib import Path
 from types import SimpleNamespace as NS
 import time
 import unittest
@@ -81,6 +82,37 @@ class BridgeTests(unittest.TestCase):
         samples.joints[-1][1].motor_state[0].dq = 0.9
         with self.assertRaises(NotReady):
             samples.aligned(1.031, True, "pelvis")
+
+    def test_read_only_rest_check(self):
+        from deploy.sdk2_state import check_rest
+
+        weights = Path(__file__).resolve().parents[2] / "deploy/velocity.pt"
+        msg = state()
+        msg.imu_state.accelerometer = [0, 0, 9.81]
+        samples = [(i * .02, msg) for i in range(150)]
+        _, p95, residual = check_rest(samples, weights)
+        self.assertLess(p95, .035)
+        self.assertLess(residual, .001)
+        msg.imu_state.accelerometer = [0, 0, 1.]
+        with self.assertRaisesRegex(ValueError, "accelerometer"):
+            check_rest(samples, weights)
+
+    def test_estimated_velocity_without_odometry(self):
+        from deploy.velocity import VelocityEstimator
+
+        torch.set_num_threads(1)
+        model = VelocityEstimator(Path(__file__).resolve().parents[2] / "deploy/velocity.pt")
+        samples = mock_samples()
+        with self.assertRaisesRegex(ValueError, "accelerometer"):
+            samples.aligned(1.031, False, "pelvis", model)
+        samples.joints[-1][1].imu_state.accelerometer = [0, 0, 9.81]
+        z, now, pose, _ = samples.aligned(1.031, False, "pelvis", model)
+        with self.assertRaises(NotReady):
+            samples.aligned(1.032, False, "pelvis", model)
+        policy = Inference("cpu", 1)
+        policy.step(z, now, [0, 0, 0], pose)
+        np.testing.assert_array_equal(policy.runtime._state[-1][:3], now.linear)
+        np.testing.assert_array_equal(policy.runtime._previous_fpm_state[:3], now.linear)
 
     def test_yaw_alignment(self):
         low = state()

@@ -81,7 +81,7 @@ struct Filter {
 
 inline std::string record(const State& s, int64_t ns) {
     std::ostringstream line;
-    line << "SJ1 " << ns << ' ' << s.tick() << ' ' << unsigned(s.mode_machine())
+    line << "SJ2 " << ns << ' ' << s.tick() << ' ' << unsigned(s.mode_machine())
          << std::setprecision(std::numeric_limits<float>::max_digits10);
     for (float x : s.imu_state().quaternion()) line << ' ' << x;
     for (float x : s.imu_state().gyroscope()) line << ' ' << x;
@@ -89,6 +89,7 @@ inline std::string record(const State& s, int64_t ns) {
         const auto& j = s.motor_state()[i];
         line << ' ' << j.q() << ' ' << j.dq() << ' ' << j.tau_est();
     }
+    for (float x : s.imu_state().accelerometer()) line << ' ' << x;
     return line.str();
 }
 }  // namespace sj

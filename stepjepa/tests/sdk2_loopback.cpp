@@ -98,6 +98,7 @@ int main() try {
         sj::State state{};
         Cmd command{};
         state.tick(++frames);
+        state.imu_state().accelerometer() = {.1f, -.2f, 9.81f};
         state.mode_machine(5);  // synthetic fixture only
         command.mode_machine(state.mode_machine());
         std::copy_n(row.begin(), 4, state.imu_state().quaternion().begin());

@@ -23,3 +23,6 @@ experiments/
 !deploy/sample/rollout.npz
 /deploy/sample/terrain.png
 /deploy/sample/terrain.mp4
+
+# Small simulation-trained LowState estimator for read-only shadow tests.
+!deploy/velocity.pt

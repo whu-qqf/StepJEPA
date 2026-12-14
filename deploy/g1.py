@@ -108,6 +108,14 @@ class State:
         return np.roll(camera.as_quat(), 1), level.apply(head.xyz), affine
 
 
+def decode_lowstate(msg, linear):
+    if len(msg.motor_state) < 29 or getattr(msg, "mode_pr", 0) != 0:
+        raise ValueError("Expected G1-29 pitch/roll (PR) joint coordinates")
+    imu = msg.imu_state
+    joints = np.array([(msg.motor_state[i].q, msg.motor_state[i].dq) for i in WYS_FROM_SDK])
+    return State(rotation(imu.quaternion), np.array(imu.gyroscope), linear, *joints.T)
+
+
 class Inference:
     def __init__(self, device, delay, head=Head()):
         self.runtime = StepJEPARuntime(BUNDLE, device=device, depth_delay_frames=delay)
