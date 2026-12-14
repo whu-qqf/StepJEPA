@@ -50,6 +50,8 @@ def main():
     parser.add_argument("--foothold-model", type=Path, required=True,
                         help="TorchScript WYS foot predictor used during training.")
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent / "weights")
+    parser.add_argument("--cuda-device", default="cuda:0",
+                        help="CUDA device used to trace the CUDA-specific BEV artifact.")
     args = parser.parse_args()
     for name in ("student", "reconstructor", "foothold_model"):
         path = getattr(args, name)
@@ -74,12 +76,25 @@ def main():
     sys.path.insert(0, str(repository / "stepjepa"))
     from fpm.bev_sru import load_frozen_bev
 
+    bev_path = args.output / "bev_sru.ts"
     bev_model = load_frozen_bev(args.reconstructor, "cpu")
     bev_script_module = BEVInference(bev_model).eval()
     bev_example = (torch.zeros(1, 8, 2, 21, 23), torch.zeros(1, 8, 99))
     bev_script = torch.jit.freeze(torch.jit.trace(bev_script_module, bev_example).eval())
-    bev_path = args.output / "bev_sru.ts"
     bev_script.save(str(bev_path))
+
+    cuda_bev_path = None
+    if torch.cuda.is_available():
+        cuda_device = torch.device(args.cuda_device)
+        if cuda_device.type != "cuda":
+            parser.error("--cuda-device must name a CUDA device")
+        cuda_model = load_frozen_bev(args.reconstructor, cuda_device)
+        cuda_script_module = BEVInference(cuda_model).eval()
+        cuda_example = (torch.zeros(1, 8, 2, 21, 23, device=cuda_device),
+                        torch.zeros(1, 8, 99, device=cuda_device))
+        cuda_script = torch.jit.freeze(torch.jit.trace(cuda_script_module, cuda_example).eval())
+        cuda_bev_path = args.output / "bev_sru_cuda.ts"
+        cuda_script.save(str(cuda_bev_path))
 
     fpm_path = args.output / "foothold_predictor.ts"
     fpm = torch.jit.load(str(args.foothold_model), map_location="cpu").eval()
@@ -87,9 +102,13 @@ def main():
 
     original_student = args.output / "student_stage2_1500.pt"
     original_reconstructor = args.output / "bev_sru_checkpoint.pt"
-    shutil.copy2(args.student, original_student)
-    shutil.copy2(args.reconstructor, original_reconstructor)
-    files = (actor_path, bev_path, fpm_path, original_student, original_reconstructor)
+    if args.student.resolve() != original_student.resolve():
+        shutil.copy2(args.student, original_student)
+    if args.reconstructor.resolve() != original_reconstructor.resolve():
+        shutil.copy2(args.reconstructor, original_reconstructor)
+    files = [actor_path, bev_path, fpm_path, original_student, original_reconstructor]
+    if cuda_bev_path is not None:
+        files.append(cuda_bev_path)
     manifest = {
         "method": "StepJEPA elev_support",
         "student_stage": 2,
@@ -100,6 +119,10 @@ def main():
         "depth_frames": 8,
         "depth_shape": [18, 32],
         "bev_shape": [2, 21, 23],
+        "bev_torchscript": {
+            "cpu": bev_path.name,
+            "cuda": cuda_bev_path.name if cuda_bev_path is not None else None,
+        },
         "reconstruction_bounds_m": [-1.5, 0.5],
         "weights": {path.name: {"bytes": path.stat().st_size, "sha256": sha256(path)} for path in files},
         "sources": {

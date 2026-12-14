@@ -16,9 +16,9 @@ class StepJEPARuntime:
     """Run one synchronized 50 Hz policy step for a single robot.
 
     `depth` is a normalized, filtered 18x32 image in [0, 1]. `state` follows
-    the 99-value training layout. The geometry maps the camera optical frame
-    into the current yaw-aligned map frame. `body_to_map` maps base-frame foot
-    XY coordinates into that same map frame.
+    the 99-value training layout. `camera_to_map_quaternion` maps the camera
+    FLU frame (forward, left, up) into the current yaw-aligned map frame.
+    `body_to_map` maps base-frame foot XY coordinates into that same map frame.
     """
 
     HISTORY_OFFSETS = (35, 30, 25, 20, 15, 10, 5, 0)
@@ -30,7 +30,14 @@ class StepJEPARuntime:
         self.depth_delay_frames = depth_delay_frames
         root = Path(bundle_dir)
         self.actor = torch.jit.load(str(root / "actor.ts"), map_location=self.device).eval()
-        self.reconstructor = torch.jit.load(str(root / "bev_sru.ts"), map_location=self.device).eval()
+        bev_name = "bev_sru_cuda.ts" if self.device.type == "cuda" else "bev_sru.ts"
+        bev_path = root / bev_name
+        if not bev_path.is_file():
+            raise FileNotFoundError(
+                f"Missing {bev_name} for device {self.device}. Re-export the deployment bundle "
+                "with a matching CPU or CUDA BEV-SRU artifact."
+            )
+        self.reconstructor = torch.jit.load(str(bev_path), map_location=self.device).eval()
         self.foothold = torch.jit.load(str(root / "foothold_predictor.ts"), map_location=self.device).eval()
         self.reset()
 
@@ -43,6 +50,7 @@ class StepJEPARuntime:
         self._state = deque(maxlen=40)
         self._geometry = deque(maxlen=40)
         self._age = 0
+        self._previous_fpm_state = None
 
     def _input(self, value, shape, name):
         tensor = torch.as_tensor(value, dtype=torch.float32, device=self.device)
@@ -80,7 +88,7 @@ class StepJEPARuntime:
         grid = depth.new_full((693,), -torch.inf)
         grid.scatter_reduce_(0, index, values, reduce="amax", include_self=True)
         occupied = torch.isfinite(grid)
-        grid = torch.where(occupied, grid.clamp(-1.5, .5), 0).reshape(21, 33)
+        grid = torch.where(occupied, (grid.clamp(-1.5, .5) + .5), 0).reshape(21, 33)
         occupied = occupied.reshape(21, 33)
         return torch.stack((grid[:, -23:], occupied[:, -23:].to(depth.dtype)), dim=0)
 
@@ -124,7 +132,8 @@ class StepJEPARuntime:
         height, support = self.reconstructor(coarse, state_batch)
         height, support = height[0], support[0]
 
-        feet_body = self.foothold(fpm_state[None]).reshape(2, 2)
+        fpm_input = fpm_state if self._previous_fpm_state is None else self._previous_fpm_state
+        feet_body = self.foothold(fpm_input[None]).reshape(2, 2)
         feet_homogeneous = torch.cat((feet_body, torch.ones_like(feet_body[:, :1])), dim=-1)
         feet_map = feet_homogeneous @ body_to_map.T
         grid_coordinates = (feet_map + feet_map.new_tensor((.30, .50))) / .05
@@ -145,6 +154,7 @@ class StepJEPARuntime:
         action = self.actor(actor_input[None])[0]
         if not torch.isfinite(action).all():
             raise RuntimeError("StepJEPA produced a non-finite action")
+        self._previous_fpm_state = fpm_state.clone()
         self._age += 1
         return {
             "action": action,

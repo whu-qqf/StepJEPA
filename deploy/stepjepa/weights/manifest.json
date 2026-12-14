@@ -15,6 +15,10 @@
     21,
     23
   ],
+  "bev_torchscript": {
+    "cpu": "bev_sru.ts",
+    "cuda": "bev_sru_cuda.ts"
+  },
   "reconstruction_bounds_m": [
     -1.5,
     0.5
@@ -22,11 +26,11 @@
   "weights": {
     "actor.ts": {
       "bytes": 1290635,
-      "sha256": "cd09fccecc262cfc9594d3965ac0f3b77406d907a7a2c72a86f6e44bf56dd817"
+      "sha256": "abe5d85eb25876d03eaf58d482f915c0f3399fd4c248928df23888640fdb051b"
     },
     "bev_sru.ts": {
-      "bytes": 930555,
-      "sha256": "8582a7f513f67ec6e7cb04668f1b0afc9b0eec324acbe9fc4a4eba2381eba5b4"
+      "bytes": 930553,
+      "sha256": "cad9877e6678cf28f29312e15050fdc454a9cc53c92a6ec755fcd33e8aa6e0b5"
     },
     "foothold_predictor.ts": {
       "bytes": 121908,
@@ -39,12 +43,16 @@
     "bev_sru_checkpoint.pt": {
       "bytes": 1435915,
       "sha256": "7bf75094e9a35b7f2e18ef8956ca9ceb0ce5b9dfe775cc8e5371e7ea1d4427e3"
+    },
+    "bev_sru_cuda.ts": {
+      "bytes": 930884,
+      "sha256": "2e0304cdea51969bc6a3ae3aa90d4448edec66e680420c603e70d4fb5c95b26b"
     }
   },
   "sources": {
     "student": "evaluated elev_support Stage 2 checkpoint, iteration 1500",
     "reconstructor": "frozen warp-JEPA BEV-SRU checkpoint used by the student",
     "foothold_model": "paired WYS foot predictor TorchScript checkpoint",
-    "bev_source": "BEV-SRU model implementation used to export bev_sru.ts"
+    "bev_source": "BEV-SRU inference implementation bundled with StepJEPA"
   }
 }

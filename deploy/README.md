@@ -11,7 +11,7 @@ python deploy/stepjepa/export_bundle.py \
   --foothold-model /path/to/foot_model_29002.pt
 ```
 
-The exporter imports the model definition from `stepjepa/fpm/bev_sru.py`. The manifest in `deploy/stepjepa/weights/` records the exported artifact hashes.
+The exporter imports the model definition from `stepjepa/fpm/bev_sru.py`. It writes CPU and CUDA BEV artifacts because TorchScript tracing records device-specific constants in the recurrent warp. Use the bundle manifest to check both hashes.
 
 ## Runtime input
 
@@ -19,17 +19,17 @@ Call `StepJEPARuntime.step` at 50 Hz. It keeps temporal history and selects eigh
 
 - `depth`, a filtered 18 by 32 optical-Z image normalized to `[0, 1]`, with zero for invalid or out of range pixels.
 - `state`, the 99-value actor state in WYS joint order. It concatenates body linear velocity, body angular velocity, projected gravity, joint positions, joint velocities, previous action, and commanded velocity.
-- `fpm_state`, the 70-value WYS foot predictor state in the layout used by `fpm.mdp.observations.system_state`.
+- `fpm_state`, the 70-value WYS foot predictor state in the layout used by `fpm.mdp.observations.system_state`. Pass the current state at each call. The runtime retains it and evaluates the foot predictor with the preceding 20 ms state, matching the training observation cache. The returned foothold points are then transformed using the current `body_to_map` transform.
 - `intrinsic`, the 3 by 3 camera matrix for the cropped image. Apply the training crop offsets once with `cx -= 16` and `cy -= 18`.
-- `camera_to_map_quaternion` and `camera_to_map_translation`, the transform from camera coordinates to the yaw aligned map frame. Quaternions use WXYZ order and translation uses metres.
+- `camera_to_map_quaternion` and `camera_to_map_translation`, the transform from the camera FLU frame (forward, left, up) to the yaw aligned map frame. Convert ROS optical-frame measurements into FLU before constructing this transform. Quaternions use WXYZ order and translation uses metres.
 - `body_to_map`, a 2 by 3 affine transform from homogeneous body frame foot XY coordinates into map XY coordinates.
 
-Use `depth_delay_frames=1` when the camera adapter has the one frame delay used during training. The returned action is in policy units. Convert it to joint targets using `default_joint_position + 0.25 * action` in WYS joint order. The result also contains reconstructed height, support probability, and predicted foot points.
+Use `depth_delay_frames=1` only when `depth` is the current synchronized camera frame and the adapter must reproduce the one-frame delay used during training. If the adapter already supplies that delayed frame, use `depth_delay_frames=0` to avoid applying the delay twice. The returned action is in policy units. Convert it to joint targets using `default_joint_position + 0.25 * action` in WYS joint order. The result also contains reconstructed height, support probability, and predicted foot points.
 
 ```python
 from deploy.stepjepa.runtime import StepJEPARuntime
 
-runtime = StepJEPARuntime("deploy/stepjepa/weights", device="cuda:0")
+runtime = StepJEPARuntime("deploy/stepjepa/weights", device="cuda:0")  # loads the CUDA-specific BEV TorchScript artifact
 runtime.reset(depth_delay_frames=1)
 result = runtime.step(
     depth=depth_18x32,
