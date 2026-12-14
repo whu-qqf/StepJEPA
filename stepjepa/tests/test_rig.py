@@ -3,6 +3,7 @@
 import json
 import os
 import tempfile
+from types import SimpleNamespace as NS
 from zipfile import ZipFile
 from importlib.util import find_spec
 from pathlib import Path
@@ -12,14 +13,62 @@ import unittest
 import numpy as np
 import torch
 
-from deploy.g1 import Q0, Inference, State, rotation, WYS_FROM_SDK
+from deploy.g1 import K64, Q0, Inference, State, rotation, WYS_FROM_SDK
 from deploy.control import to_sdk
-from deploy.rig import FIELDS, Responder, template, profile, unique_fields
+from deploy.rig import (
+    FIELDS,
+    WARMUP,
+    Responder,
+    RigVelocity,
+    parse_args,
+    template,
+    profile,
+    unique_fields,
+)
+from deploy.velocity import features
+from deploy.orin_shadow import NotReady, Samples
+from deploy.sdk2_state import decode_record
 from deploy.fetch_g1 import DEFAULT_DIR
 from deploy.stand import BUNDLE, HASHES, verified_weights
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "outputs/rig/stepjepa_drive_test"
+WEIGHTS = ROOT / "deploy/velocity.pt"
+
+
+def rest_history(est, gravity=9.81):
+    rest = State(rotation([1, 0, 0, 0]), np.zeros(3), None, Q0, np.zeros(29))
+    x = features(rest, [0, 0, gravity])
+    for i in range(WARMUP):
+        est.step(x, (i - WARMUP) * 0.02)
+    return x
+
+
+def rig_samples():
+    samples = Samples()
+    p = np.eye(3, 4)
+    p[:, :3] = K64
+    p[:2, 2] -= 0.5
+    samples.calibrate(NS(p=p.ravel(), width=64, height=36, header=NS(frame_id="depth")))
+    return samples
+
+
+def observe_gru(samples, estimator, depth, t, row, acceleration):
+    # Same SJ2 fields, joint reordering and optical-depth processing as the rig.
+    fields = " ".join(map(str, np.r_[row, acceleration]))
+    _, low = decode_record(f"SJ2 {round(t * 1e9)} {round(t * 500)} 5 {fields}")
+    image = NS(
+        width=64,
+        height=36,
+        step=256,
+        header=NS(frame_id="depth"),
+        data=depth.tobytes(),
+        encoding="32FC1",
+        is_bigendian=False,
+    )
+    samples.append(samples.images, t, image)
+    samples.append(samples.joints, t, low)
+    return samples.aligned(t, False, None, estimator)
 
 
 def fixture():
@@ -33,6 +82,57 @@ def fixture():
 
 
 class RigTests(unittest.TestCase):
+    def test_velocity_selection(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        args = [
+            "supported-rig",
+            "--interface",
+            "mock",
+            "--unit-id",
+            "virtual",
+            "--profile",
+            "unused",
+            "--head",
+            "unused",
+            "--confirm-supported-and-exclusive",
+        ]
+        self.assertEqual(parse_args(args).odom, "/odom")
+        self.assertEqual(parse_args(args).pelvis_frame, "pelvis")
+        self.assertIsNone(parse_args(args).velocity_model)
+        gru = args + ["--velocity-model", str(WEIGHTS)]
+        self.assertIsNone(parse_args(gru).odom)
+        for flag in ("--odom", "--pelvis-frame"):
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                parse_args(gru + [flag, "custom"])
+        with self.assertRaisesRegex(ValueError, "bundled"):
+            RigVelocity(Path(__file__))
+
+    def test_velocity_guards(self):
+        torch.set_num_threads(1)
+        est = RigVelocity(WEIGHTS)
+        rest_history(est, gravity=1)
+        with self.assertRaisesRegex(ValueError, "rest check"):
+            est.begin_session()
+        est.reset()
+        x = rest_history(est)
+        est.begin_session()
+        self.assertIsNone(est.last)
+        self.assertEqual(est.frames, 0)
+        v = est.step(x, 1)
+        for t in (1, 0.98, 1.005, 1.04):
+            with self.assertRaises(NotReady):
+                est.step(x, t)
+        self.assertEqual(est.frames, 1)
+        obs = (None, State(None, None, v, None, None), None, 0)
+        from unittest.mock import Mock
+
+        m = Mock()
+        with self.assertRaisesRegex(ValueError, "GRU history"):
+            Responder(m, None, estimator=est).answer("REQ 1 3 0 0 0", obs)
+        m.propose.assert_not_called()
+
     def test_profile(self):
         with self.assertRaises(ValueError):
             profile(template(), "virtual")
@@ -189,7 +289,20 @@ class RigTests(unittest.TestCase):
             with self.subTest(stop=stop):
                 self._rollout(handoff, stop)
 
-    def _rollout(self, handoff=None, stop=250):
+    @unittest.skipUnless(
+        DRIVER.exists()
+        and (DEFAULT_DIR / "g1.xml").exists()
+        and find_spec("onnxruntime") is not None,
+        "Needs native test, MuJoCo and onnxruntime",
+    )
+    def test_gru_policy_and_handoff(self):
+        from deploy.stand import Stand, Handoff
+
+        for handoff in (None, Handoff(Stand())):
+            with self.subTest(dual=handoff is not None):
+                self._rollout(handoff, stop=258, estimator=RigVelocity(WEIGHTS))
+
+    def _rollout(self, handoff=None, stop=250, estimator=None):
         import mujoco as mj
         from deploy.stand import torso_imu
         from deploy.sim2sim import Camera, scene
@@ -213,7 +326,15 @@ class RigTests(unittest.TestCase):
         wire, limits = profile(
             cfg, "virtual", allow_policy=True, with_stand=handoff is not None
         )
-        agent = Responder(Inference("cpu", 0), limits, handoff)
+        agent = Responder(Inference("cpu", 0), limits, handoff, estimator)
+        if estimator is not None:
+            from deploy.velocity_sim import com_velocity
+
+            samples = rig_samples()
+            rest_history(estimator)
+            estimator.begin_session()
+            rest_history(estimator)  # Native test fast-forwards through alignment.
+            errors = []
         tilt, projected, violations = [], 0, 0
         effort = m.actuator_forcerange[motors, 1]
         kp = m.actuator_gainprm[motors, 0]
@@ -257,6 +378,15 @@ class RigTests(unittest.TestCase):
                     state = State(
                         base, d.qvel[3:6], base.inv().apply(d.qvel[:3]), q, dq
                     )
+                    depth = camera.capture(m, d)
+                    if estimator is None:
+                        sample = (depth, state, state, 0)
+                    else:
+                        acc = d.sensor("imu-pelvis-linear-acceleration").data
+                        sample = observe_gru(
+                            samples, estimator, depth, d.time, row, acc
+                        )
+                        errors.append(abs(sample[1].linear - com_velocity(m, d, base)))
                     if handoff:
                         vel = np.empty(6)
                         mj.mj_objectVelocity(
@@ -271,7 +401,15 @@ class RigTests(unittest.TestCase):
                         tilt.append(np.degrees(np.arccos(base.as_matrix()[2, 2])))
                         speeds.append(np.linalg.norm(d.qvel[:2]))
                         xs.append(d.qpos[0])
-                    reply = agent.answer(req, (camera.capture(m, d), state, state, 0))
+                    reply = agent.answer(req, sample)
+                    if estimator is not None:
+                        runtime = agent.model.runtime
+                        np.testing.assert_array_equal(
+                            runtime._state[-1][:3], sample[1].linear
+                        )
+                        np.testing.assert_array_equal(
+                            runtime._previous_fpm_state[:3], sample[1].linear
+                        )
                     proc.stdin.write(reply + b"\n")
                     proc.stdin.flush()
                 target = np.fromstring(proc.stdout.readline(), sep=" ")
@@ -311,6 +449,10 @@ class RigTests(unittest.TestCase):
             proc.stdin.close()
             self.assertEqual(proc.wait(timeout=5), 0)
         self.assertTrue(np.isfinite(d.qpos).all())
+        if estimator is not None:
+            self.assertEqual(estimator.frames, WARMUP + 400)
+            self.assertLess(np.max(np.mean(errors, axis=0)), 0.05)
+            print("GRU COM velocity MAE (m/s)", np.mean(errors, axis=0))
         self.assertGreater(d.qpos[0], 1 if handoff else 2)
         if handoff:
             print(

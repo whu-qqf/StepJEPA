@@ -1,6 +1,8 @@
 """Experimental supported G1-29 rig only. The shadow package excludes this module."""
 
 import argparse
+import hashlib
+import io
 import json
 from pathlib import Path
 import socket
@@ -12,16 +14,62 @@ import numpy as np
 import torch
 
 from .control import to_sdk
-from .g1 import Head, Inference, Q0, SDK_NAMES, rotation
+from .g1 import DT, Head, Inference, Q0, SDK_NAMES, rotation
 from .joystick import Sticks
 from .orin_shadow import Samples, NotReady, stamp
 from .sdk2_state import Reader
 from .stand import BUNDLE as STAND_BUNDLE
+from .velocity import VelocityEstimator
 
 BIN = Path("outputs/rig")
 FIELDS = ("lo", "hi", "kp", "kd", "rate", "error", "speed", "effort")
 GLOBAL = ("tilt", "gyro", "temp", "settle", "duration")
 PHASES = ("wait", "align", "hold", "policy", "stand")
+WARMUP = 40
+VELOCITY_SHA256 = "60600fba9b0bfe4f8b8ffdf9ca9de9f2016e82c135744804b737e77031b70c92"
+
+
+class RigVelocity(VelocityEstimator):
+    """One pelvis-COM GRU per rig session. No cold restart during control."""
+
+    def __init__(self, path):
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != VELOCITY_SHA256:
+            raise ValueError("Expected the bundled StepJEPA velocity.pt")
+        self.rest = []
+        super().__init__(io.BytesIO(data))
+
+    def reset(self):
+        super().reset()
+        self.frames = 0
+        self.rest.clear()
+
+    def step(self, x, stamp):
+        # Same cadence window as sdk2_state.check_rest. Never let the base
+        # estimator silently reset and supply a cold prediction on a gap.
+        if self.last is not None and not 0.010 <= stamp - self.last <= 1.75 * DT:
+            raise NotReady("Irregular GRU LowState sampling interval")
+        velocity = super().step(x, stamp)
+        if self.frames < WARMUP:
+            residual = np.linalg.norm(x[6:9] + 9.81 * x[3:6])
+            self.rest.append((residual, np.linalg.norm(velocity)))
+        self.frames += 1
+        return velocity
+
+    def begin_session(self):
+        if self.frames < WARMUP:
+            raise ValueError("Incomplete GRU preflight")
+        residual, speed = np.asarray(self.rest).T
+        p95 = np.percentile(speed[WARMUP // 2 :], 95)
+        if np.median(residual) > 1.0 or p95 > 0.10:
+            raise ValueError(
+                f"GRU rest check failed (specific force residual {np.median(residual):.3f} m/s^2, "
+                f"speed P95 {p95:.4f} m/s). Check IMU axes, units and velocity"
+            )
+        print(f"GRU rest speed P95 {p95:.4f} m/s", flush=True)
+        # Starting the native helper can interrupt the 50 Hz stream. Rebuild
+        # history during WAIT/ALIGN/HOLD, well before the first policy request.
+        self.reset()
 
 
 def template():
@@ -79,7 +127,8 @@ def unique_fields(pairs):
 class Responder:
     """One request per policy tick. Never reuse stale actions on sensor errors."""
 
-    def __init__(self, model, limits, handoff=None):
+    def __init__(self, model, limits, handoff=None, estimator=None):
+        self.estimator = estimator
         self.handoff = handoff
         self.model = model
         self.limits = limits
@@ -112,10 +161,12 @@ class Responder:
                     self.handoff.reset()
             self.phase = phase
         depth, state, exposure, _ = sample
-        if not np.isfinite(state.linear).all():
-            raise ValueError("Invalid odometry")
+        if np.shape(state.linear) != (3,) or not np.isfinite(state.linear).all():
+            raise ValueError("Invalid body velocity")
         reply = f"OK {seq}"
         if phase in (3, 4):
+            if self.estimator is not None and self.estimator.frames < WARMUP:
+                raise ValueError("GRU history not ready for policy control")
             if self.handoff is not None:
                 raw = to_sdk(
                     self.handoff.target(self.model, sample, command, walk=phase == 3)
@@ -170,7 +221,7 @@ def serve(interface, wire, responder, observe):
             )
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="operation", required=True)
     sub.add_parser("template", help="Print blank JSON without ROS, DDS or hardware")
@@ -201,12 +252,32 @@ def main():
     )
     run.add_argument("--depth", default="/camera/camera/depth/image_rect_raw")
     run.add_argument("--info", default="/camera/camera/depth/camera_info")
-    run.add_argument("--odom", default="/odom")
-    run.add_argument("--pelvis-frame", default="pelvis")
+    velocity = run.add_mutually_exclusive_group()
+    velocity.add_argument(
+        "--odom", default="/odom", help="External pelvis velocity (default /odom)"
+    )
+    velocity.add_argument(
+        "--velocity-model",
+        type=Path,
+        help="Experimental LowState-only GRU, requires bundled deploy/velocity.pt and SJ2",
+    )
+    run.add_argument("--pelvis-frame", help="Odometry child frame (default pelvis)")
     run.add_argument(
         "--confirm-supported-and-exclusive", action="store_true", required=True
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.operation == "supported-rig":
+        if args.velocity_model is not None:
+            if args.pelvis_frame is not None:
+                parser.error("--pelvis-frame applies to external odometry only")
+            args.odom = None
+        elif args.pelvis_frame is None:
+            args.pelvis_frame = "pelvis"
+    return args
+
+
+def main():
+    args = parse_args()
     if args.operation == "template":
         print(json.dumps(template(), indent=2))
         return
@@ -226,16 +297,27 @@ def main():
     head = Head(calibration["xyz"], calibration["wxyz"])
     rotation(head.wxyz)
     if np.shape(head.xyz) != (3,) or not np.isfinite(head.xyz).all():
-        parser.error("Invalid measured extrinsics")
+        raise ValueError("Invalid measured extrinsics")
     if args.interface == "lo" or not (BIN / "stepjepa_motion").is_file():
-        parser.error("Expected a rig interface and an opt-in native build")
+        raise ValueError("Expected a rig interface and an opt-in native build")
 
     import rclpy
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image, CameraInfo
-    from nav_msgs.msg import Odometry
 
     torch.set_num_threads(1)
+    estimator = (
+        RigVelocity(args.velocity_model) if args.velocity_model is not None else None
+    )
+    if estimator is not None:
+        print(
+            "Experimental GRU pelvis COM velocity from SJ2, no odometry fallback",
+            flush=True,
+        )
+    else:
+        print(
+            f"Pelvis origin velocity from {args.odom} ({args.pelvis_frame})", flush=True
+        )
     policy = Inference("cuda:0", 0, head)
     samples = Samples()
     rclpy.init(args=[])
@@ -243,14 +325,19 @@ def main():
     node.create_subscription(
         CameraInfo, args.info, samples.calibrate, qos_profile_sensor_data
     )
-    for typ, topic, buffer in (
-        (Image, args.depth, samples.images),
-        (Odometry, args.odom, samples.odometry),
-    ):
+    node.create_subscription(
+        Image,
+        args.depth,
+        lambda msg: samples.append(samples.images, stamp(msg), msg),
+        qos_profile_sensor_data,
+    )
+    if estimator is None:
+        from nav_msgs.msg import Odometry
+
         node.create_subscription(
-            typ,
-            topic,
-            lambda msg, dest=buffer: samples.append(dest, stamp(msg), msg),
+            Odometry,
+            args.odom,
+            lambda msg: samples.append(samples.odometry, stamp(msg), msg),
             qos_profile_sensor_data,
         )
     executor = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
@@ -273,17 +360,25 @@ def main():
                 reader.check()
                 if not executor.is_alive() or not node.context.ok():
                     raise RuntimeError("Lost ROS 2 subscriptions")
-                return samples.aligned(now(), False, args.pelvis_frame)
+                return samples.aligned(now(), False, args.pelvis_frame, estimator)
 
             # Warm up CUDA before creating any publisher. Never retry after handoff.
             deadline = time.monotonic() + 20
             consecutive = 0
-            while consecutive < 40:
+            reason = "warming up"
+            while consecutive < WARMUP:
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("No stable observation and inference stream")
+                    raise RuntimeError(
+                        f"No stable observation and inference stream ({reason})"
+                    )
                 started = time.monotonic()
                 try:
                     depth, state, exposure, _ = observe()
+                    if estimator is not None and (
+                        np.max(np.abs(state.dq)) > 0.3
+                        or np.linalg.norm(state.angular) > 0.15
+                    ):
+                        raise NotReady("Motion during GRU preflight")
                     if handoff is not None:
                         handoff.target(
                             policy, (depth, state, exposure, 0), (0, 0, 0), walk=False
@@ -292,15 +387,20 @@ def main():
                         out = policy.step(depth, state, (0, 0, 0), exposure)
                         if any(not np.isfinite(x).all() for x in out.values()):
                             raise ValueError("Nonfinite warm-up")
-                    consecutive = (
-                        consecutive + 1 if time.monotonic() - started < 0.020 else 0
-                    )
-                except NotReady:
+                    if time.monotonic() - started >= DT:
+                        raise NotReady("Slow warm-up step")
+                    consecutive += 1
+                except NotReady as exc:
+                    reason = str(exc)
                     consecutive = 0
                     policy.reset()
+                    if estimator is not None:
+                        estimator.reset()
                     if handoff is not None:
                         handoff.reset()
-                time.sleep(max(0, started + 0.020 - time.monotonic()))
+                time.sleep(max(0, started + DT - time.monotonic()))
+            if estimator is not None:
+                estimator.begin_session()
             policy.reset()
             print(
                 "Supported rig, dual policy"
@@ -310,7 +410,12 @@ def main():
                 else "Supported rig, posture only",
                 flush=True,
             )
-            serve(args.interface, wire, Responder(policy, limits, handoff), observe)
+            serve(
+                args.interface,
+                wire,
+                Responder(policy, limits, handoff, estimator),
+                observe,
+            )
     finally:
         if rclpy.ok():
             rclpy.shutdown()

@@ -60,8 +60,10 @@ velocity during arbitrary constant-speed sliding.
 Training uses the pelvis rigid body's COM velocity in pelvis axes. The MuJoCo
 label is the free joint translation rate rotated into pelvis axes plus the
 cross product of angular velocity with the pelvis COM offset. A regression test
-checks this against the COM Jacobian. The legacy odometry, replay and rig
-conventions remain unchanged.
+checks this against the COM Jacobian. The full checkout's supported-rig prototype accepts
+`--velocity-model deploy/velocity.pt` as an alternative to external odometry.
+See `G1_RIG_zh.md` for the distinct velocity reference points and required
+offline checks. Both paths still need real hardware validation.
 
 To reproduce the pilot with the cached G1 model, run these commands from the
 repository root with MuJoCo, PyTorch, NumPy, SciPy and ONNX Runtime available.

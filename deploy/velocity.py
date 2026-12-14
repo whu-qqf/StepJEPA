@@ -1,4 +1,4 @@
-"""Causal G1 pelvis COM velocity from LowState only. Simulation and read-only shadow."""
+"""Causal G1 pelvis COM velocity from LowState only. Simulation, shadow and supported-rig testing."""
 
 import numpy as np
 import torch

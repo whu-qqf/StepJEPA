@@ -85,7 +85,7 @@ python3 -m deploy.orin_shadow --sdk2-interface "$IFACE" --head head_measured.jso
   --velocity-model deploy/velocity.pt --velocity-csv velocity_check.csv --seconds 60
 ```
 
-Do not combine this option with `--odom` or `--stationary`. No position estimate is produced. The rig prototype still requires external odometry.
+Do not combine this option with `--odom` or `--stationary`. No position estimate is produced. The full checkout's separate supported-rig prototype accepts the bundled GRU as an explicit alternative to default external odometry. See `deploy/G1_RIG_zh.md`. This shadow package remains read-only.
 
 ### Default external odometry path
 
