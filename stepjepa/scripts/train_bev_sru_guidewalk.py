@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -17,7 +18,11 @@ parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--mode", choices=("elev_support", "elev_only", "depth8_only"), required=True)
 parser.add_argument("--num-envs", type=int, default=1024)
 parser.add_argument("--stage1-iterations", type=int, default=2000)
-parser.add_argument("--stage2-iterations", type=int, default=1500)
+parser.add_argument("--stage2-iterations", type=int, default=1500, help="Total number of PPO updates")
+checkpoints = parser.add_mutually_exclusive_group()
+checkpoints.add_argument("--stage1-checkpoint", type=Path, help="Start PPO from a trained Stage 1 policy")
+checkpoints.add_argument("--stage2-resume", type=Path, help="Continue PPO from its first 500 updates")
+parser.add_argument("--phase", choices=("distill", "ppo", "resume", "alignment"), help=argparse.SUPPRESS)
 parser.add_argument("--stage1-batch-size", type=int, default=512)
 parser.add_argument("--stage2-bc-weight", type=float, default=2.0)
 parser.add_argument("--stage2-entropy-coef", type=float, default=.001)
@@ -37,12 +42,49 @@ if args.mode != "depth8_only" and (args.reconstructor is None or not args.recons
     parser.error(f"Missing frozen BEV-SRU checkpoint: {args.reconstructor}")
 if not args.teacher.is_file():
     parser.error(f"Missing frozen WYS teacher checkpoint: {args.teacher}")
+for checkpoint in (args.stage1_checkpoint, args.stage2_resume):
+    if checkpoint is not None and not checkpoint.is_file():
+        parser.error(f"Missing student checkpoint: {checkpoint}")
+if args.stage1_iterations < 0 or args.stage2_iterations < 0:
+    parser.error("Training iteration counts must be nonnegative")
 if not (0 <= args.risk_release < args.risk_enter):
     parser.error("Require 0 <= risk-release < risk-enter")
 if args.stage1_batch_size <= 0 or args.stage2_action_std <= 0:
     parser.error("Stage 1 batch size and Stage 2 action standard deviation must be positive")
 if args.stage2_action_std_max < args.stage2_action_std:
     parser.error("Stage 2 action standard deviation cap must be at least its initial value")
+
+stage1_iterations = 5 if args.smoke else args.stage1_iterations
+stage2_iterations = 5 if args.smoke else args.stage2_iterations
+ppo_boundary = 2 if args.smoke else 500
+
+if args.phase is None:
+    if args.stage2_resume is not None and stage2_iterations <= ppo_boundary:
+        parser.error("--stage2-iterations must exceed the PPO resume iteration")
+    args.output.mkdir(parents=True, exist_ok=False)
+    if args.alignment_only:
+        phases = ["alignment"]
+    elif args.stage2_resume is not None:
+        phases = ["resume"]
+    else:
+        phases = ["ppo"] if args.stage1_checkpoint else ["distill", "ppo"]
+        if stage2_iterations > ppo_boundary:
+            phases.append("resume")
+    for phase in phases:
+        result = subprocess.run([sys.executable, "-u", str(Path(__file__).resolve()),
+                                 *sys.argv[1:], "--phase", phase])
+        if result.returncode:
+            raise SystemExit(f"{phase} exited with status {result.returncode}")
+        if phase != "alignment":
+            if phase == "distill":
+                checkpoint_name = "stage1_final.pt"
+            elif phase == "ppo" and stage2_iterations > ppo_boundary:
+                checkpoint_name = f"stage2_{ppo_boundary}.pt"
+            else:
+                checkpoint_name = "stage2_final.pt"
+            if not (args.output / checkpoint_name).is_file():
+                raise SystemExit(f"{phase} exited before writing {checkpoint_name}")
+    sys.exit(0)
 
 simulation_app = AppLauncher(args).app
 
@@ -133,6 +175,8 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
             loss.backward()
             torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0, error_if_nonfinite=True)
             optimizer.step()
+            with torch.no_grad():
+                policy.log_std.clamp_(max=math.log(args.stage2_action_std_max))
             totals["ppo_loss"].append(ppo_loss.detach())
             totals["bc_loss"].append(bc_loss.detach())
             totals["value_loss"].append(value_loss.detach())
@@ -150,9 +194,6 @@ def main():
     cfg.scene.num_envs = args.num_envs
     command = cfg.commands.base_velocity
     command.heading_command = False
-    command.rel_standing_envs = 0.0
-    command.rel_turning_envs = 0.0
-    command.rel_heading_envs = 0.0
     command.ranges.lin_vel_x = (0.0, 1.0)
     command.ranges.lin_vel_y = (-0.2, 0.2)
     command.ranges.ang_vel_z = (-1.0, 1.0)
@@ -162,10 +203,17 @@ def main():
     terrain_names = list(terrain.sub_terrains)
     if len(terrain_names) != 9 or any(name.startswith("ood_") for name in terrain_names):
         raise RuntimeError(f"Unexpected training terrain set: {terrain_names}")
-    iterations_stage1 = 5 if args.smoke else args.stage1_iterations
-    iterations_stage2 = 5 if args.smoke else args.stage2_iterations
-    args.output.mkdir(parents=True, exist_ok=False)
-    (args.output / "config.json").write_text(json.dumps({
+    iterations_stage1 = stage1_iterations if args.phase == "distill" else 0
+    start_iteration = ppo_boundary if args.phase == "resume" else 0
+    stop_iteration = min(ppo_boundary, stage2_iterations) if args.phase == "ppo" else stage2_iterations
+    if args.phase == "resume":
+        input_checkpoint = args.stage2_resume or args.output / f"stage2_{ppo_boundary}.pt"
+    elif args.phase == "ppo":
+        input_checkpoint = args.stage1_checkpoint or args.output / "stage1_final.pt"
+    else:
+        input_checkpoint = None
+    config_path = args.output / "config.json"
+    config = {
         "task": TASK,
         "mode": args.mode,
         "teacher": str(args.teacher.resolve()),
@@ -173,8 +221,11 @@ def main():
         "reconstructor": str(args.reconstructor.resolve()) if args.mode != "depth8_only" else None,
         "reconstructor_frozen": args.mode != "depth8_only",
         "num_envs": args.num_envs,
-        "stage1_iterations": iterations_stage1,
-        "stage2_iterations": iterations_stage2,
+        "stage1_iterations": stage1_iterations if args.phase == "distill" else 0,
+        "stage1_checkpoint": str(args.stage1_checkpoint.resolve()) if args.stage1_checkpoint else None,
+        "stage2_resume": str(args.stage2_resume.resolve()) if args.stage2_resume else None,
+        "stage2_iterations": 0 if args.alignment_only else stage2_iterations,
+        "stage2_restart_after": ppo_boundary if not args.alignment_only and stage2_iterations > ppo_boundary else None,
         "rollout_steps_per_env": ROLLOUT_STEPS,
         "seed": seed,
         "terrain_names": terrain_names,
@@ -183,6 +234,7 @@ def main():
         "corridor_wall_training": False,
         "strip_occlusion_probability": .5,
         "strip_area_fraction": .5,
+        "command_fractions": {"standing": command.rel_standing_envs, "turning": command.rel_turning_envs},
         "command_ranges": {"lin_vel_x": [0.0, 1.0], "lin_vel_y": [-0.2, 0.2],
                            "ang_vel_z": [-1.0, 1.0], "heading_command": False},
         "stage1": {"name": "risk_takeover_DAgger_plus_critic_GAE", "risk_enter": args.risk_enter,
@@ -193,7 +245,9 @@ def main():
                    "action_std_initial": args.stage2_action_std,
                    "action_std_max": args.stage2_action_std_max,
                    "entropy_coef": ENTROPY_COEF, "learning_rate": args.stage2_learning_rate},
-    }, indent=2) + "\n")
+    }
+    if not config_path.exists():
+        config_path.write_text(json.dumps(config, indent=2) + "\n")
 
     env, teacher, _ = make_env_and_policy(
         TASK, cfg, agent, str(args.teacher), args.device,
@@ -205,8 +259,23 @@ def main():
         if "student" not in obs or "critic" not in obs:
             raise RuntimeError("Expected online student and privileged critic observations")
         policy = GuideWalkActorCritic(args.mode, obs["student"].shape[-1], obs["critic"].shape[-1],
-                                      env.num_actions, action_std=.225).to(env.device)
-        optimizer = torch.optim.Adam(policy.parameters(), lr=3e-4)
+                                     env.num_actions, action_std=args.stage2_action_std).to(env.device)
+        if input_checkpoint is not None:
+            saved = torch.load(input_checkpoint, map_location="cpu", weights_only=True)
+            expected_stage = 2 if args.phase == "resume" else 1
+            if (saved["mode"] != args.mode or saved["critic_dim"] != obs["critic"].shape[-1]
+                    or saved.get("stage", expected_stage) != expected_stage):
+                raise ValueError(f"Incompatible Stage {expected_stage} checkpoint: {input_checkpoint}")
+            if args.phase == "resume" and saved["iteration"] != start_iteration:
+                raise ValueError(f"Expected a Stage 2 checkpoint at iteration {start_iteration}: {input_checkpoint}")
+            policy.load_state_dict(saved["model"], strict=True)
+            if args.phase == "ppo":
+                with torch.no_grad():
+                    policy.log_std.fill_(math.log(args.stage2_action_std))
+            print(f"Loaded {input_checkpoint} with action_std={policy.log_std.exp().mean().item():.9f}",
+                  flush=True)
+        learning_rate = 3e-4 if args.phase == "distill" else args.stage2_learning_rate
+        optimizer = torch.optim.Adam(policy.parameters(), lr=learning_rate)
         (args.output / "observation_shapes.json").write_text(json.dumps({
             "student_raw_dim": obs["student"].shape[-1],
             "actor_feature_dim": {"elev_support": 299, "elev_only": 201, "depth8_only": 201}[args.mode],
@@ -221,12 +290,6 @@ def main():
         episode_steps = torch.zeros(env.num_envs, device=env.device)
         episode_returns = torch.zeros_like(episode_steps)
         finished_lengths, finished_returns = [], []
-        training_log = args.output / "training.jsonl"
-        if args.smoke:
-            log_stream = training_log.open("w")
-        else:
-            log_stream = training_log.open("w")
-
         if args.mode != "depth8_only":
             print("[INFO] Warming the same-frame 8-frame window before any policy training", flush=True)
             for _ in range(60):
@@ -238,7 +301,9 @@ def main():
             diagnostics = getattr(env, "alignment_diagnostics", None)
             if diagnostics is None:
                 raise RuntimeError("Online alignment self-check produced no valid 8-frame window")
-            torch.save(env.alignment_debug, args.output / "online_alignment_debug.pt")
+            diagnostics_path = args.output / "online_alignment_debug.pt"
+            if not diagnostics_path.exists():
+                torch.save(env.alignment_debug, diagnostics_path)
             print("[ONLINE ALIGNMENT CHECK]", diagnostics, flush=True)
             if not (3.0 <= diagnostics["coarse_mae_cm"] <= 10.0):
                 raise RuntimeError(f"BEV coarse-map MAE outside the expected 3–10 cm range: {diagnostics}")
@@ -248,8 +313,8 @@ def main():
             if obs["student"].shape[-1] != 99 + 8 * 18 * 32 or not torch.isfinite(obs["student"]).all():
                 raise RuntimeError("Depth8 online window failed shape or finite-value checks")
             print("[ONLINE ALIGNMENT CHECK] depth8 shape/finite check passed", flush=True)
-        if args.alignment_only:
-            log_stream.close()
+        if args.phase == "alignment":
+            (args.output / "training.jsonl").touch()
             print("[INFO] Alignment-only run complete. No policy optimizer was stepped.", flush=True)
             return
 
@@ -314,6 +379,7 @@ def main():
                 data["last_value"] = policy.value(obs).squeeze(-1)
             return data
 
+        log_stream = (args.output / "training.jsonl").open("a")
         for iteration in range(1, iterations_stage1 + 1):
             data = rollout(stage=1)
             flat_student = data["student"].flatten(0, 1)
@@ -336,37 +402,40 @@ def main():
             if iteration == 1 or iteration % 10 == 0 or iteration == iterations_stage1:
                 print(row, flush=True)
 
-        torch.save({"model": policy.state_dict(), "iteration": iterations_stage1,
-                    "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, args.output / "stage1_final.pt")
-        stage2_model = torch.load(args.output / "stage1_final.pt", map_location=env.device, weights_only=True)
-        policy.load_state_dict(stage2_model["model"], strict=True)
-        policy.log_std.data.fill_(math.log(args.stage2_action_std))
-        optimizer = torch.optim.Adam(policy.parameters(), lr=args.stage2_learning_rate)
+        if args.phase == "distill":
+            log_stream.close()
+            save_checkpoint(policy, obs, stage=1, iteration=iterations_stage1, name="stage1_final.pt")
+            return
 
-        for iteration in range(1, iterations_stage2 + 1):
+        for iteration in range(start_iteration + 1, stop_iteration + 1):
             data = rollout(stage=2)
             returns, advantages = compute_gae(data["reward"], data["done"], data["values"], data["last_value"])
             flat = lambda key: data[key].flatten(0, 1)
             metrics = update_stage2(policy, optimizer, flat("student"), flat("critic"),
                                     flat("actions"), flat("log_prob"), flat("values"),
                                     advantages.flatten(), returns.flatten(), flat("teacher"))
-            with torch.no_grad():
-                policy.log_std.clamp_(min=math.log(args.stage2_action_std),
-                                      max=math.log(args.stage2_action_std_max))
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
             row = {"stage": 2, "iteration": iteration, **metrics,
                    "mean_reward": data["mean_reward"], "mean_ep_len": mean_len,
                    "action_std": policy.log_std.exp().mean().item()}
             log_stream.write(json.dumps(row) + "\n")
             log_stream.flush()
-            if iteration == 1 or iteration % 10 == 0 or iteration == iterations_stage2:
+            if iteration == start_iteration + 1 or iteration % 10 == 0 or iteration == stop_iteration:
                 print(row, flush=True)
 
-        torch.save({"model": policy.state_dict(), "iteration": iterations_stage2,
-                    "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, args.output / "stage2_final.pt")
         log_stream.close()
+        name = "stage2_final.pt" if stop_iteration == stage2_iterations else f"stage2_{stop_iteration}.pt"
+        save_checkpoint(policy, obs, stage=2, iteration=stop_iteration, name=name)
     finally:
         env.close()
+
+
+def save_checkpoint(policy, obs, *, stage, iteration, name):
+    path = args.output / name
+    temporary = path.with_suffix(".tmp")
+    torch.save({"model": policy.state_dict(), "stage": stage, "iteration": iteration,
+                "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, temporary)
+    temporary.replace(path)
 
 
 try:

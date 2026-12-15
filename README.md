@@ -19,17 +19,17 @@ export PYTHONPATH="$PWD/stepjepa/vendor/rsl_rl_3_3_0:$PWD/stepjepa/scripts${PYTH
 
 The repository does not install Isaac Sim or Isaac Lab. Training and simulator evaluation require those to be installed in the environment. The WYS teacher checkpoint and its paired foothold model are included under `stepjepa/weights/wys_teacher/`.
 
-Train one of the supported student inputs on the official nine training terrains. Supply the frozen teacher and, for elevation based modes, the frozen BEV model checkpoint:
+Run Stage 1 distillation and Stage 2 fine-tuning on the nine WYS training terrains.
 
 ```bash
-python stepjepa/scripts/train_bev_sru_guidewalk.py \
-  --headless --enable_cameras --device cuda:0 \
+WYS_BEV_BF16=1 NVIDIA_TF32_OVERRIDE=0 python stepjepa/scripts/train_bev_sru_guidewalk.py \
+  --headless --device cuda:0 \
   --teacher stepjepa/weights/wys_teacher/model_30000.pt \
   --reconstructor deploy/stepjepa/weights/bev_sru_checkpoint.pt \
   --mode elev_support --output /path/to/run
 ```
 
-Use `--mode depth8_only` to train the depth history baseline without a reconstructor. Set `--stage1-iterations` and `--stage2-iterations` to control training length. The script saves its configuration, online alignment diagnostics, training log, and checkpoints in the output directory.
+The default schedule runs 2,000 distillation iterations, then 500 and 1,000 PPO iterations. The output directory contains `stage1_final.pt`, `stage2_500.pt`, `stage2_final.pt`, and `training.jsonl`. Pass `--stage1-checkpoint` to start with PPO or `--stage2-resume` to start at PPO iteration 501, using a new output directory. `--stage2-iterations` sets the total PPO iteration count. For `--mode depth8_only`, omit `--reconstructor`.
 
 The benchmark scripts accept the WYS environment checkpoint plus a closed loop student checkpoint. Use `--forward-biased` in the locomotion evaluator for the paper's `v_x=[0,1]`, `v_y=[-0.2,0.2]`, and `omega_z=[-1,1]` protocol. See `stepjepa/scripts/validate_locomotion.py` and `stepjepa/scripts/validate_corridor.py` for terrain sets, occlusion settings, and output options. The fixed 4.5 m narrow stepping stone route is enabled with `--challenge-terrains --sparse-platform-course --traversal-output` in the locomotion evaluator.
 
