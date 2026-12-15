@@ -1,5 +1,7 @@
 # StepJEPA deployment
 
+[G1-29 现场部署速查 · GitHub 与断网两种路径](G1_FIELD_zh.md)
+
 [中文部署手册](G1_ORIN_zh.md) · See [G1-29 Sim2Sim and Orin shadow inference](G1_ORIN.md) for the read-only live dashboard, sensor contract, and offline replay.
 
 `stepjepa/` contains a simulator independent inference runtime and the evaluated `elev_support` Stage 2, iteration 1500 weights. The bundle includes the actor, frozen recurrent elevation and support model, and paired WYS foothold predictor. A platform adapter supplies calibrated camera input, robot state, and motor commands.

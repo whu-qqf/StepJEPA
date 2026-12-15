@@ -35,6 +35,8 @@ The benchmark scripts accept the WYS environment checkpoint plus a closed loop s
 
 ## Deployment
 
+**[G1-29 现场速查 · 从 GitHub 克隆或离线拷贝到 Orin，检查相机、IMU 与 GRU](deploy/G1_FIELD_zh.md)**
+
 **[中文部署手册 · 无机器人自检、MuJoCo、G1-29 与 Orin 只读观测](deploy/G1_ORIN_zh.md)** · [English instructions](deploy/G1_ORIN.md)
 
 Try the [read-only joystick mapping](deploy/G1_ORIN.md#optional-read-only-joystick-input) with `python3 -m deploy.joystick --demo` from the repository root. This uses synthetic axes and only the Python standard library. See [遥控器操作与排查](deploy/G1_ORIN_zh.md#91-可选的遥控器输入) for the ROS 2 topic check and the optional shadow input.
