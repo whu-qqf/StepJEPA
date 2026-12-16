@@ -68,7 +68,11 @@ int main(int argc, char** argv) try {
         try {
             fn(sj::clock_ns());
         } catch (const std::exception& e) {
-            failed = true;
+            if (std::string(e.what()) == "end of supported trial") {
+                stop = 1;
+            } else {
+                failed = true;
+            }
             std::cerr << "Motion stopped: " << e.what() << '\n';
         }
     };
@@ -110,7 +114,7 @@ int main(int argc, char** argv) try {
                         "rig arming timeout");
             if (auto response = receive(fd, MSG_DONTWAIT)) drive.reply(now, *response);
             if (!drive.ready()) {
-                sj::require(now-started < 5'000*sj::ms, "missing state or wireless stream");
+                sj::require(now-started < 5'000*sj::ms, "missing state or mode check");
                 return;
             }
             if (!drive.waiting() && now >= next_request) {

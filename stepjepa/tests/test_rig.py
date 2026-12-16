@@ -17,6 +17,7 @@ from deploy.g1 import K64, Q0, Inference, State, rotation, WYS_FROM_SDK
 from deploy.control import to_sdk
 from deploy.rig import (
     FIELDS,
+    STAND_SETTLE,
     WARMUP,
     Responder,
     RigVelocity,
@@ -32,7 +33,7 @@ from deploy.fetch_g1 import DEFAULT_DIR
 from deploy.stand import BUNDLE, HASHES, verified_weights
 
 ROOT = Path(__file__).resolve().parents[2]
-DRIVER = ROOT / "outputs/rig/stepjepa_drive_test"
+DRIVER = Path(os.environ.get("STEPJEPA_TEST_DRIVER", ROOT / "outputs/rig/stepjepa_drive_test"))
 WEIGHTS = ROOT / "deploy/velocity.pt"
 
 
@@ -112,14 +113,8 @@ class RigTests(unittest.TestCase):
     def test_velocity_guards(self):
         torch.set_num_threads(1)
         est = RigVelocity(WEIGHTS)
-        rest_history(est, gravity=1)
-        with self.assertRaisesRegex(ValueError, "rest check"):
-            est.begin_session()
-        est.reset()
         x = rest_history(est)
-        est.begin_session()
-        self.assertIsNone(est.last)
-        self.assertEqual(est.frames, 0)
+        est.reset()
         v = est.step(x, 1)
         for t in (1, 0.98, 1.005, 1.04):
             with self.assertRaises(NotReady):
@@ -130,8 +125,41 @@ class RigTests(unittest.TestCase):
 
         m = Mock()
         with self.assertRaisesRegex(ValueError, "GRU history"):
-            Responder(m, None, estimator=est).answer("REQ 1 3 0 0 0", obs)
+            Responder(m, None, estimator=RigVelocity(WEIGHTS)).answer(
+                "REQ 1 3 0 0 0", obs
+            )
         m.propose.assert_not_called()
+
+    def test_rolling_velocity_gate(self):
+        from unittest.mock import Mock
+
+        torch.set_num_threads(1)
+        for dual in (False, True):
+            with self.subTest(dual=dual):
+                est = RigVelocity(WEIGHTS)
+                good = rest_history(est)
+                bad = good.copy()
+                bad[8] = 1.0
+                handoff = Mock(weight=0.0) if dual else None
+                if dual:
+                    handoff.target.return_value = Q0
+                agent = Responder(Mock(), np.tile([-3., 3.], (29, 1)), handoff, est)
+                obs = (None, State(None, None, np.zeros(3), None, None), None, 0)
+                def response():
+                    return agent.answer(f"REQ {agent.seq + 1} {4 if dual else 2} 0 0 0", obs)
+
+                self.assertTrue(response().startswith(b"OK "))
+                for i in range(STAND_SETTLE + WARMUP):
+                    est.step(bad, i * 0.02)
+                self.assertTrue(response().startswith(b"OK "))
+                self.assertGreater(est.stand_metrics["residual_median"], 1.0)
+                for _ in range(100):
+                    est.step(good, est.last + 0.02)
+                self.assertTrue(response().startswith(b"READY "))
+                for _ in range(WARMUP):
+                    est.step(bad, est.last + 0.02)
+                self.assertTrue(response().startswith(b"OK "))
+                self.assertEqual(len(est._stand_samples), WARMUP)
 
     def test_profile(self):
         with self.assertRaises(ValueError):
@@ -242,7 +270,7 @@ class RigTests(unittest.TestCase):
         obs = (None, State(None, None, np.zeros(3), None, None), None, 0)
         for i in range(3):
             self.assertEqual(
-                r.answer(f"REQ {i + 1} {i} 0 0 0", obs), f"OK {i + 1}".encode()
+                r.answer(f"REQ {i + 1} {i} 0 0 0", obs), (b"OK 1", b"OK 2", b"READY 3")[i]
             )
             self.assertIsNone(model.previous)
         values = r.answer("REQ 4 3 0 .64 0", obs).split()
@@ -302,7 +330,17 @@ class RigTests(unittest.TestCase):
             with self.subTest(dual=handoff is not None):
                 self._rollout(handoff, stop=258, estimator=RigVelocity(WEIGHTS))
 
-    def _rollout(self, handoff=None, stop=250, estimator=None):
+    @unittest.skipUnless(
+        DRIVER.exists() and (DEFAULT_DIR / "g1.xml").exists()
+        and find_spec("onnxruntime") is not None,
+        "Needs native test, MuJoCo and onnxruntime",
+    )
+    def test_gru_walk_stand_walk(self):
+        from deploy.stand import Stand, Handoff
+
+        self._rollout(Handoff(Stand()), stop=258, estimator=RigVelocity(WEIGHTS), retry=True)
+
+    def _rollout(self, handoff=None, stop=250, estimator=None, retry=False):
         import mujoco as mj
         from deploy.stand import torso_imu
         from deploy.sim2sim import Camera, scene
@@ -332,8 +370,6 @@ class RigTests(unittest.TestCase):
 
             samples = rig_samples()
             rest_history(estimator)
-            estimator.begin_session()
-            rest_history(estimator)  # Native test fast-forwards through alignment.
             errors = []
         tilt, projected, violations = [], 0, 0
         effort = m.actuator_forcerange[motors, 1]
@@ -360,7 +396,10 @@ class RigTests(unittest.TestCase):
                 if handoff and i % 10 == 0:
                     k = i // 10
                     # L1 held. X to walk, A to stop, including one deflected-stick return.
-                    keys = 2 | (1024 if k == 75 else (256 if k == stop else 0))
+                    # At k=333 the return has lasted 1.5 s, but the velocity
+                    # window after the 28-step handoff is still incomplete.
+                    press_x = k == 75 or (retry and k in (333, 380))
+                    keys = 2 | (1024 if press_x else (256 if k == stop else 0))
                     ly = 0.64 if 100 <= k < stop or (stop == 258 and k == stop) else 0.0
                     row_string = f"{keys} {ly} " + " ".join(map(str, row))
                 else:
@@ -396,12 +435,14 @@ class RigTests(unittest.TestCase):
                             np.max(abs(torso_imu(state)[0] - vel[:3])), 1e-8
                         )
                         self.assertEqual(
-                            int(req.split()[2]), 3 if 75 <= k < stop else 4
+                            int(req.split()[2]), 3 if 75 < k < stop or (retry and k > 380) else 4
                         )
                         tilt.append(np.degrees(np.arccos(base.as_matrix()[2, 2])))
                         speeds.append(np.linalg.norm(d.qvel[:2]))
                         xs.append(d.qpos[0])
                     reply = agent.answer(req, sample)
+                    if retry and k in (333, 380):
+                        self.assertEqual(reply.split()[0], b"OK" if k == 333 else b"READY")
                     if estimator is not None:
                         runtime = agent.model.runtime
                         np.testing.assert_array_equal(
@@ -460,8 +501,11 @@ class RigTests(unittest.TestCase):
             )
             self.assertEqual(violations, 0)
             self.assertLess(max(tilt), 25)
-            self.assertLess(np.mean(speeds[-25:]), 0.05)
-            self.assertEqual(handoff.weight, 0)
+            if retry:
+                self.assertEqual(handoff.weight, 1)
+            else:
+                self.assertLess(np.mean(speeds[-25:]), 0.05)
+                self.assertEqual(handoff.weight, 0)
         self.assertGreater(d.qpos[2], 0.6)
         print(
             f"MuJoCo simulated {d.time:.3f}s, x={d.qpos[0]:.3f} m, pelvis z={d.qpos[2]:.3f} m, clipped={agent.clipped}"

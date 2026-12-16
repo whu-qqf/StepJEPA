@@ -4,7 +4,9 @@ import argparse
 from contextlib import ExitStack
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import multiprocessing
 from pathlib import Path
+import queue
 import threading
 import time
 
@@ -184,6 +186,95 @@ class LiveView:
         self.event.set()
         self.server.shutdown()
         self.server.server_close()
+
+
+def _live_view_child(port, frames, status):
+    try:
+        view = LiveView(port)
+    except Exception as exc:
+        status.put(("error", str(exc)))
+        return
+    status.put(("ready", view.server.server_port))
+    try:
+        while True:
+            item = frames.get()
+            if item is None:
+                break
+            frame, label = item
+            view.publish(frame, label)
+    except (KeyboardInterrupt, EOFError):
+        pass
+    finally:
+        view.close()
+
+
+class LiveViewProcess:
+    """LiveView in a separate process so JPEG drawing cannot stall inference."""
+
+    def __init__(self, port, timeout=5.0):
+        context = multiprocessing.get_context("spawn")
+        self.frames = context.Queue(maxsize=8)
+        status = context.Queue()
+        self.process = context.Process(
+            target=_live_view_child,
+            args=(port, self.frames, status),
+            name="stepjepa-live-view",
+            daemon=True,
+        )
+        self.closed = True
+        self.process.start()
+        try:
+            kind, value = status.get(timeout=timeout)
+        except queue.Empty as exc:
+            self._stop_process()
+            status.close()
+            raise RuntimeError("Live view process did not start") from exc
+        if kind != "ready":
+            self._stop_process()
+            status.close()
+            raise RuntimeError(value)
+        self.port = value
+        self.closed = False
+        status.close()
+
+    def publish(self, frame, label):
+        if self.closed:
+            return
+        try:
+            self.frames.put_nowait((frame, label))
+        except queue.Full:
+            try:
+                self.frames.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self.frames.put_nowait((frame, label))
+            except queue.Full:
+                pass
+
+    def _stop_process(self):
+        if self.process is not None:
+            self.process.join(timeout=2)
+            if self.process.is_alive():
+                self.process.terminate()
+                self.process.join(timeout=2)
+        if self.frames is not None:
+            try:
+                self.frames.close()
+                self.frames.join_thread()
+            except Exception:
+                pass
+            self.frames = None
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.frames.put(None, timeout=2.0)
+        except Exception:
+            pass
+        self._stop_process()
 
 
 if __name__ == "__main__":

@@ -63,8 +63,10 @@ The first check reports the count, latest tick, machine code and local pipe dela
 ## 3. Stationary inspection
 
 ```bash
-python3 -m deploy.orin_shadow --stationary --device cuda:0 --port 8765
+python3 -m deploy.orin_shadow --stationary --device cuda:0 --view --port 8765
 ```
+
+`--view` enables the local diagnostic dashboard and is optional. Without it, the read-only shadow runs without the display process. The default sensor bridge keeps camera and 1 kHz LowState callbacks out of the 50 Hz inference process; `--no-bridge` is for debugging only.
 
 On the viewing computer, replace USER and ORIN_IP with your login and address.
 
@@ -123,7 +125,7 @@ The reader prints axes only. Quit with Ctrl+C. After confirming the calibrated h
 
 ```bash
 python3 -m deploy.orin_shadow --head head_measured.json --odom /odom \
-  --joystick /wirelesscontroller --device cuda:0 --port 8765 --seconds 60
+  --joystick /wirelesscontroller --device cuda:0 --view --port 8765 --seconds 60
 ```
 
 A positive ly of 0.55 maps to 0.50 m/s forward. Negative lx and rx request left translation and left yaw. The dashboard reports the three requested velocities and the largest absolute policy action. These values are model inputs and outputs. No actual speed is measured by this display. The `--stationary` and `--command` flags cannot be used with `--joystick`. A missing or timed-out stream pauses inference until fresh valid data arrives. Receipt checks cannot detect repeated stale values from an upstream publisher.

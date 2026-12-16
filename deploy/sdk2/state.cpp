@@ -33,8 +33,11 @@ int main(int argc, char** argv) try {
         std::lock_guard<std::mutex> lock(mutex);
         if (failed || done) return;
         const auto& s = *static_cast<const sj::State*>(data);
-        if (const char* error = filter.reject(s)) {
-            std::cerr << "LowState rejected: " << error << '\n';
+        const char* why = nullptr;
+        auto verdict = filter.check(s, &why);
+        if (verdict == sj::Filter::Verdict::Duplicate) return;
+        if (verdict == sj::Filter::Verdict::Error) {
+            std::cerr << "LowState rejected: " << (why ? why : "invalid state") << '\n';
             failed = true;
             return;
         }

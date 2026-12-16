@@ -52,30 +52,53 @@ uint32_t crc(const T& msg) {
 }
 
 struct Filter {
+    enum class Verdict { Ok, Duplicate, Error };
+
     bool seen = false;
     uint8_t machine = 0;
     uint32_t tick = 0;
 
-    const char* reject(const State& s) {
-        if (s.crc() != crc(s)) return "bad_crc";
-        if (s.mode_pr() != 0) return "not_PR";
-        if (seen && s.mode_machine() != machine) return "machine_changed";
-        uint32_t delta = s.tick() - tick;
-        if (seen && (!delta || delta >= 0x80000000u)) return "duplicate_or_old_tick";
+    // The live G1 firmware can publish multiple valid samples with the same
+    // tick. check() reports those as Duplicate so live consumers can ignore
+    // them without refreshing freshness timers. reject() remains strict for
+    // callers and tests that require a unique tick sequence.
+    Verdict check(const State& s, const char** why = nullptr) {
+        auto fail = [&](const char* reason) {
+            if (why) *why = reason;
+            return Verdict::Error;
+        };
+        if (s.crc() != crc(s)) return fail("bad_crc");
+        if (s.mode_pr() != 0) return fail("not_PR");
+        if (seen && s.mode_machine() != machine) return fail("machine_changed");
         double norm2 = 0;
         for (float x : s.imu_state().quaternion()) norm2 += double(x) * x;
-        if (!(std::abs(std::sqrt(norm2) - 1.) < .02)) return "invalid_quaternion";
+        if (!(std::abs(std::sqrt(norm2) - 1.) < .02)) return fail("invalid_quaternion");
         for (float x : s.imu_state().gyroscope())
-            if (!std::isfinite(x)) return "invalid_gyro";
+            if (!std::isfinite(x)) return fail("invalid_gyro");
         for (size_t i = 0; i < 29; ++i) {
             const auto& j = s.motor_state()[i];
             if (!std::isfinite(j.q()) || !std::isfinite(j.dq()) || !std::isfinite(j.tau_est()))
-                return "invalid_joint";
+                return fail("invalid_joint");
+        }
+        if (seen) {
+            uint32_t delta = s.tick() - tick;
+            if (!delta) {
+                if (why) *why = "duplicate_or_old_tick";
+                return Verdict::Duplicate;
+            }
+            if (delta >= 0x80000000u) return fail("duplicate_or_old_tick");
         }
         seen = true;
         machine = s.mode_machine();
         tick = s.tick();
-        return nullptr;
+        return Verdict::Ok;
+    }
+
+    const char* reject(const State& s) {
+        const char* why = nullptr;
+        Verdict verdict = check(s, &why);
+        if (verdict == Verdict::Ok) return nullptr;
+        return why ? why : "duplicate_or_old_tick";
     }
 };
 

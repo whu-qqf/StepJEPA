@@ -18,6 +18,81 @@ int main() try {
     reject([] { Profile::parse("G1PR1"); }, "bad rig profile");
     Drive d(p);
     int64_t t = 1000*ms;
+
+    // WAIT must not require a remote message before the operator starts pressing
+    // keys, and event-driven gaps between remote packets are normal while idle.
+    {
+        Drive wait(p);
+        State ws{};
+        ws.mode_machine(p.machine);
+        ws.imu_state().quaternion()[0] = 1;
+        for (size_t i = 0; i < 29; ++i) ws.motor_state()[i].q(p.joints[i].nominal);
+        wait.owner(t, 0, "");
+        ws.tick(1);
+        ws.crc(crc(ws));
+        wait.state(t, ws);
+        require(wait.ready(), "state and mode should be ready before remote");
+        Pad event_pad{};
+        event_pad.keys(L1);
+        wait.remote(t, event_pad);
+        event_pad.keys(0);
+        wait.remote(t + 1000*ms, event_pad);
+    }
+
+    // A relaxed hanging pose may enter alignment when measured joint speed is
+    // low. The GRU base-velocity check belongs after the stand phase, not here.
+    {
+        Drive relaxed(p);
+        State ls{};
+        ls.mode_machine(p.machine);
+        ls.imu_state().quaternion()[0] = 1;
+        bool far = false;
+        for (size_t i = 0; i < 29; ++i) {
+            const auto& j = p.joints[i];
+            float q = j.nominal;
+            if (!far && j.nominal + j.error + .01f < j.hi) {
+                q += j.error + .01f;
+                far = true;
+            }
+            ls.motor_state()[i].q(q);
+        }
+        require(far, "test pose is not far from nominal");
+        ls.tick(1);
+        ls.crc(crc(ls));
+        Pad rp{};
+        relaxed.owner(t, 0, "");
+        relaxed.state(t, ls);
+        rp.keys(L1|A);
+        relaxed.remote(t, rp);
+        relaxed.request(t);
+        relaxed.reply(t, "OK 1");
+        rp.keys(0);
+        relaxed.remote(t, rp);
+        rp.keys(L1);
+        relaxed.remote(t, rp);
+        rp.keys(L1|A);
+        relaxed.remote(t, rp);
+        require(relaxed.phase() == Drive::ALIGN, "relaxed pose could not align");
+
+        auto moving = ls;
+        moving.motor_state()[0].dq(.301f);
+        moving.tick(ls.tick() + 1);
+        moving.crc(crc(moving));
+        Drive blocked(p);
+        blocked.owner(t, 0, "");
+        blocked.state(t, moving);
+        rp.keys(L1|A);
+        blocked.remote(t, rp);
+        blocked.request(t);
+        blocked.reply(t, "OK 1");
+        rp.keys(0);
+        blocked.remote(t, rp);
+        rp.keys(L1);
+        blocked.remote(t, rp);
+        rp.keys(L1|A);
+        reject([&]{ blocked.remote(t, rp); }, "not at rest");
+    }
+
     State s{};
     s.mode_machine(p.machine);
     s.imu_state().quaternion()[0] = 1;
@@ -62,6 +137,58 @@ int main() try {
         t+=2*ms;
     }
     require(d.phase()==Drive::HOLD, "no hold");
+    {
+        auto early = d;
+        State es = s;
+        const float limit = p.allow_policy == 2 ? p.joints[0].error : p.settle;
+        es.motor_state()[0].q(p.joints[0].nominal + limit + .01f);
+        es.tick(s.tick() + 1);
+        es.crc(crc(es));
+        Pad xp{};
+        xp.keys(L1|X);
+        early.owner(t, 0, "");
+        early.state(t, es);
+        early.remote(t, xp);
+        require(early.phase()==Drive::HOLD, "unsettled X switched state");
+        if (p.allow_policy == 2) {
+            auto envelope = d;
+            State inside = s;
+            inside.motor_state()[0].q(p.joints[0].nominal + p.settle + .01f);
+            inside.tick(s.tick() + 1);
+            inside.crc(crc(inside));
+            envelope.owner(t, 0, "");
+            envelope.state(t, inside);
+            envelope.remote(t, xp);
+            require(envelope.phase()==Drive::STAND, "stand envelope rejected");
+        }
+    }
+    // A policy step may take 25 ms (<35 ms deadline). Freshness is measured
+    // from response completion, so a 20 ms next cadence remains valid even
+    // though the original request is 45 ms old.
+    {
+        auto slow = d;
+        State ss = s;
+        auto advance = [&](int64_t at) {
+            ss.tick(ss.tick() + 1);
+            ss.crc(crc(ss));
+            slow.state(at, ss);
+        };
+        slow.owner(t, 0, "");
+        advance(t);
+        slow.request(t);
+        for (int dt = 0; dt <= 20; dt += 2) {
+            if (dt) advance(t + dt*ms);
+            slow.owner(t + dt*ms, 0, "");
+            require(slow.tick(t + dt*ms).has_value(), "slow response rejected");
+        }
+        slow.reply(t + 25*ms, "OK " + std::to_string(seq + 1));
+        slow.request(t + 25*ms);
+        for (int dt = 27; dt <= 45; dt += 2) {
+            advance(t + dt*ms);
+            slow.owner(t + dt*ms, 0, "");
+            require(slow.tick(t + dt*ms).has_value(), "slow response rejected");
+        }
+    }
     buttons(L1|X);
     if (!p.allow_policy) {
         require(d.phase()==Drive::HOLD, "policy enabled in hold-only session");
@@ -73,6 +200,22 @@ int main() try {
         buttons(L1|X);
         require(d.phase()==Drive::STAND, "premature walk");
     } else {
+        require(d.phase()==Drive::HOLD, "unauthorized entry");
+        auto confirm = [&](bool ready) {
+            d.request(t);
+            d.reply(t, (ready ? "READY " : "OK ") + std::to_string(++seq));
+        };
+        confirm(true);
+        require(d.phase()==Drive::HOLD, "early X queued");
+        buttons(L1);
+        buttons(L1|X);
+        confirm(false);
+        require(d.phase()==Drive::HOLD, "stale authorization");
+        confirm(true);
+        require(d.phase()==Drive::HOLD, "automatic walk");
+        buttons(L1);
+        buttons(L1|X);
+        confirm(true);
         require(d.phase()==Drive::POLICY, "no policy");
     }
     reject([&]{buttons(0);}, "enable released");
@@ -82,7 +225,15 @@ int main() try {
     auto copy = d;
     reject([&]{copy.remote(t+100*ms,pad);}, "remote interrupted");
     reject([&]{copy.owner(t+500*ms,0,"");}, "ownership interrupted");
-    reject([&]{copy.state(t,s);}, "duplicate_or_old_tick");
+    // G1 firmware can publish different valid samples with the same tick.
+    // Ignore the duplicate without refreshing the 20 ms feedback freshness guard.
+    copy.state(t, s);
+    reject([&]{copy.tick(t+19*ms);}, "stale mode, policy, state or remote");
+    auto old = d;
+    auto old_state = s;
+    old_state.tick(s.tick() - 1);
+    old_state.crc(crc(old_state));
+    reject([&]{old.state(t, old_state);}, "duplicate_or_old_tick");
     s.motor_state()[0].motorstate(1);
     reject(state,"motor status or temperature");
     s.motor_state()[0].motorstate(0);

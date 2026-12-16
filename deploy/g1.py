@@ -7,7 +7,9 @@ import numpy as np
 import torch
 from scipy.spatial.transform import Rotation
 
-from .observations import hiking_depth, pack_states
+from .calibration import K64 as K64, K_CROP
+from .observations import hiking_depth, hiking_depth_np, pack_states, pack_states_np
+from .stepjepa.fast_runtime import FastStepJEPARuntime
 from .stepjepa.runtime import StepJEPARuntime
 
 BUNDLE = Path(__file__).resolve().parent / "stepjepa" / "weights"
@@ -62,11 +64,6 @@ Q0 = np.array(
     + [0.2, -0.2, 0, 0.6, 0, 0, 0],
     dtype=np.float32,
 )[WYS_FROM_SDK]
-K64 = np.array([[32.274845, 0, 32], [0, 32.27993, 18], [0, 0, 1]], dtype=np.float32)
-K_CROP = K64.copy()
-K_CROP[:2, 2] -= [16, 18]
-
-
 def rotation(wxyz):
     q = np.asarray(wxyz, dtype=float)
     if q.shape != (4,) or not abs(np.linalg.norm(q) - 1) < 0.02:
@@ -117,14 +114,23 @@ def decode_lowstate(msg, linear):
 
 
 class Inference:
-    def __init__(self, device, delay, head=Head()):
-        self.runtime = StepJEPARuntime(BUNDLE, device=device, depth_delay_frames=delay)
+    def __init__(self, device, delay, head=Head(), *, fast=None):
+        self.device = torch.device(device)
+        self.fast = self.device.type == "cuda" if fast is None else bool(fast)
+        runtime_cls = FastStepJEPARuntime if self.fast else StepJEPARuntime
+        self.runtime = runtime_cls(BUNDLE, device=device, depth_delay_frames=delay)
         self.head = head
         self.reset()
 
     def reset(self):
         self.runtime.reset()
         self.previous = np.zeros(29, dtype=np.float32)
+
+    def warmup(self, steps=4):
+        """Warm CUDA kernels before a live control loop. Does not change policy state."""
+        if self.fast:
+            self.runtime.warmup(steps)
+        self.reset()
 
     def step(self, metres, state, command, camera_state=None):
         out = self.propose(metres, state, command, camera_state)
@@ -141,17 +147,33 @@ class Inference:
         q, t, affine = state.geometry(self.head)
         if camera_state is not None:
             q, t, _ = camera_state.geometry(self.head)
-        depth = hiking_depth(metres)
-        actor, fpm = pack_states(
-            state.linear,
-            state.angular,
-            state.base.inv().apply([0, 0, -1]),
-            state.q,
-            state.dq,
-            self.previous,
-            command,
-            Q0,
-            np.zeros_like(Q0),
-        )
+        if self.fast:
+            depth = hiking_depth_np(metres)
+            actor, fpm = pack_states_np(
+                state.linear,
+                state.angular,
+                state.base.inv().apply([0, 0, -1]),
+                state.q,
+                state.dq,
+                self.previous,
+                command,
+                Q0,
+                np.zeros_like(Q0),
+            )
+        else:
+            depth = hiking_depth(metres)
+            actor, fpm = pack_states(
+                state.linear,
+                state.angular,
+                state.base.inv().apply([0, 0, -1]),
+                state.q,
+                state.dq,
+                self.previous,
+                command,
+                Q0,
+                np.zeros_like(Q0),
+            )
         out = self.runtime.step(depth, actor, fpm, K_CROP, q, t, affine)
+        if self.fast:
+            return {name: x.numpy() for name, x in out.items() if name != "actor_observation"}
         return {name: x.cpu().numpy() for name, x in out.items() if name != "actor_observation"}

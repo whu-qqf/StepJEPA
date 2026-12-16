@@ -2,6 +2,8 @@
 
 适用于 29 自由度 PR 版 G1、原装头部深度相机、机载 Orin。按顺序执行，遇到异常先停在当前步骤。**本文所有命令均不向电机发送指令。** 完成后可以检查机载推理和传感器链路。带载控制另见第 7 节。
 
+**从旧现场版本更新时**，支撑台的 Python 与 C++ 通信协议已升级为 G1PR2。须按 `deploy/G1_RIG_zh.md` 第 1 节重新编译整套原生程序。只更新 Python 或只编译下文的只读接收器都不足以运行支撑台。请保留现场实测配置，仓库不提供针对特定机器的关节限值。随附的 `deploy/head_g1_builtin.json` 是仿真标称值。
+
 ## 1. 出发前准备
 
 训练服务器可以离线。Orin 需要通过本机网卡接收 G1 的 SDK2 数据，并能通过 ROS 2 读到深度图和内参。查看网页的笔记本只需能 SSH 登录 Orin。
@@ -130,7 +132,7 @@ ros2 topic hz "$DEPTH"
 
 ```bash
 python3 -m deploy.orin_shadow --stationary --sdk2-interface "$IFACE" \
-  --depth "$DEPTH" --info "$INFO" --device cuda:0 --seconds 60 \
+  --depth "$DEPTH" --info "$INFO" --device cuda:0 --view --seconds 60 \
   2>&1 | tee "$RUN/stationary.log"
 ```
 
@@ -154,7 +156,7 @@ python3 -m deploy.orin_shadow --head head_measured.json \
   --sdk2-interface "$IFACE" --depth "$DEPTH" --info "$INFO" \
   --velocity-model deploy/velocity.pt \
   --velocity-csv "$RUN/velocity-$(date +%s).csv" \
-  --device cuda:0 --seconds 60 2>&1 | tee "$RUN/gru-shadow.log"
+  --device cuda:0 --view --seconds 60 2>&1 | tee "$RUN/gru-shadow.log"
 ```
 
 线速度由 GRU 估计，表示骨盆质心在骨盆坐标轴下的三维速度。角速度直接来自骨盆 IMU。此命令无需 `/odom`，不能同时指定 `--stationary`。若省略 `--velocity-model` 且未指定静止模式，程序默认会等待 `/odom`。

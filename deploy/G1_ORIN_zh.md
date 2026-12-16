@@ -461,7 +461,7 @@ python3 -m deploy.sdk2_state --interface "$IFACE" --seconds 15 2>&1 | tee sdk2_s
 
 ```bash
 python3 -m deploy.orin_shadow --stationary --sdk2-interface "$IFACE" \
-  --depth "$DEPTH" --info "$INFO" --device cuda:0 --port 8765 --seconds 60 \
+  --depth "$DEPTH" --info "$INFO" --device cuda:0 --view --port 8765 --seconds 60 \
   2>&1 | tee sdk2_stationary.log
 ```
 
@@ -489,10 +489,12 @@ PYTHONPATH="$PWD/stepjepa:$PWD" python -m unittest discover -s stepjepa/tests -p
 pwd
 ls deploy/orin_shadow.py
 set -o pipefail
-python3 -m deploy.orin_shadow --stationary --device cuda:0 --port 8765 \
+python3 -m deploy.orin_shadow --stationary --device cuda:0 --view --port 8765 \
   --depth "$DEPTH" --info "$INFO" --lowstate "$LOW" \
   --seconds 60 2>&1 | tee stationary.log
 ```
+
+本版本默认用独立传感器桥接收 ROS 话题，网页诊断默认关闭；上面的 `--view` 只用于第 7.2–7.3 节看图。连续运行时去掉 `--view` 和 `--port`，可避免显示开销。`--no-bridge` 仅用于排查，高频消息会与推理争用 Python GIL。
 
 第一次观察限制为 60 秒。去掉 `--seconds 60` 可持续运行至 Ctrl+C。无实测外参时程序会提示使用训练标称值。静止模式将骨盆线速度和假想速度指令设为零。检测到关节速度绝对值大于 0.3 rad/s 或角速度范数大于 0.15 rad/s 会暂停采样。它不能识别所有形式的运动。
 
@@ -619,7 +621,7 @@ set -o pipefail
 python3 -m deploy.orin_shadow --head head_measured.json \
   --depth "$DEPTH" --info "$INFO" --lowstate "$LOW" \
   --odom "$ODOM" --pelvis-frame pelvis --device cuda:0 \
-  --command 0.3 0 0 --port 8765 --seconds 60 2>&1 | tee moving_shadow.log
+  --command 0.3 0 0 --view --port 8765 --seconds 60 2>&1 | tee moving_shadow.log
 ```
 
 `--command` 的顺序为前向速度、左向速度、偏航角速度，单位为 m/s、m/s、rad/s。命令仅供推理，默认是零。上一帧动作由影子策略自身缓存，和实际在用的控制器可能不同。运动画面可用于检验地形是否随姿态产生畸变，无法判断该策略驱动实机时会不会摔倒。
@@ -673,7 +675,7 @@ set -o pipefail
 python3 -m deploy.orin_shadow --head head_measured.json \
   --depth /camera/camera/depth/image_rect_raw --info /camera/camera/depth/camera_info \
   --lowstate /lowstate --odom /odom --pelvis-frame pelvis --device cuda:0 \
-  --joystick /wirelesscontroller --port 8765 --seconds 60 2>&1 | tee joystick_shadow.log
+  --joystick /wirelesscontroller --view --port 8765 --seconds 60 2>&1 | tee joystick_shadow.log
 ```
 
 在查看电脑按第 7.2 节建立 SSH 隧道，访问 `http://127.0.0.1:8765/`。网页底部 SHADOW 行显示原始轴值、三维速度指令和 `Peak |action|`。最后一项是 29 维策略动作的最大绝对值，单位为策略单位。三个速度量是模型条件，不能当作实际速度。输入回中后，维持姿态等动作仍可能非零。
@@ -731,7 +733,7 @@ python3 -m deploy.orin_shadow --head head_measured.json \
 | `Motion detected` | 确认实际静止。若正在运动，先准备合格的外参与里程计，避免强行使用静止模式 |
 | 画面整片倾斜、落脚点左右反转 | 查 optical 与 FLU、xyzw 与 wxyz、安装方向、IMU 坐标系、腰部关节顺序和深度时间对应 |
 | `Missing or stale pelvis odometry` | 查里程计发布者、时间和速度参考系。不要用全零速度伪装运动输入 |
-| 网页打不开 | 先用下方 GET 命令确认 Orin 本机服务。检查 SSH 端口转发、本地端口冲突及 60 秒试运行是否已结束 |
+| 网页打不开 | 确认命令含 `--view`；先用下方 GET 命令确认 Orin 本机服务。检查 SSH 端口转发、本地端口冲突及 60 秒试运行是否已结束 |
 | 视频无编码器或 EGL 初始化失败 | 先去掉 `--video` 和 `--scene` 生成静态地图。前者需 OpenCV 的 mp4v 编码支持，后者需可用 OpenGL 后端 |
 
 在 Orin 或已建隧道的电脑上检查网页，若改了本地端口需要相应替换。

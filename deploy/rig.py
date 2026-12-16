@@ -1,6 +1,7 @@
 """Experimental supported G1-29 rig only. The shadow package excludes this module."""
 
 import argparse
+from collections import deque
 import hashlib
 import io
 import json
@@ -18,6 +19,7 @@ from .g1 import DT, Head, Inference, Q0, SDK_NAMES, rotation
 from .joystick import Sticks
 from .orin_shadow import Samples, NotReady, stamp
 from .sdk2_state import Reader
+from .shared_sensors import SharedSamples, SharedSensorsReader, start_sensor_bridge
 from .stand import BUNDLE as STAND_BUNDLE
 from .velocity import VelocityEstimator
 
@@ -26,6 +28,7 @@ FIELDS = ("lo", "hi", "kp", "kd", "rate", "error", "speed", "effort")
 GLOBAL = ("tilt", "gyro", "temp", "settle", "duration")
 PHASES = ("wait", "align", "hold", "policy", "stand")
 WARMUP = 40
+STAND_SETTLE = 25
 VELOCITY_SHA256 = "60600fba9b0bfe4f8b8ffdf9ca9de9f2016e82c135744804b737e77031b70c92"
 
 
@@ -36,40 +39,59 @@ class RigVelocity(VelocityEstimator):
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != VELOCITY_SHA256:
             raise ValueError("Expected the bundled StepJEPA velocity.pt")
-        self.rest = []
         super().__init__(io.BytesIO(data))
 
     def reset(self):
         super().reset()
         self.frames = 0
-        self.rest.clear()
+        self.stop_stand_check()
+
+    def stop_stand_check(self):
+        self.stand_skip = None
+        self.stand_metrics = None
+        self._stand_samples = deque(maxlen=WARMUP)
+
+    def start_stand_check(self):
+        self.stop_stand_check()
+        self.stand_skip = STAND_SETTLE
+
+    @property
+    def walk_ready(self):
+        m = self.stand_metrics
+        return m is not None and m["residual_median"] <= 1.0 and m["speed_p95"] <= 0.10
 
     def step(self, x, stamp):
-        # Same cadence window as sdk2_state.check_rest. Never let the base
-        # estimator silently reset and supply a cold prediction on a gap.
+        # Never restart the estimator in the middle of a live session.
         if self.last is not None and not 0.010 <= stamp - self.last <= 1.75 * DT:
             raise NotReady("Irregular GRU LowState sampling interval")
         velocity = super().step(x, stamp)
-        if self.frames < WARMUP:
-            residual = np.linalg.norm(x[6:9] + 9.81 * x[3:6])
-            self.rest.append((residual, np.linalg.norm(velocity)))
         self.frames += 1
+        if self.stand_skip is None:
+            return velocity
+        if self.stand_skip:
+            self.stand_skip -= 1
+            return velocity
+        residual = np.linalg.norm(x[6:9] + 9.81 * x[3:6])
+        self._stand_samples.append((residual, np.linalg.norm(velocity)))
+        if len(self._stand_samples) == WARMUP:
+            first, was_ready = self.stand_metrics is None, self.walk_ready
+            residuals, speeds = np.asarray(self._stand_samples).T
+            p50, p95 = np.percentile(speeds, [50, 95])
+            self.stand_metrics = {
+                "residual_median": float(np.median(residuals)),
+                "speed_p50": float(p50),
+                "speed_p95": float(p95),
+                "speed_max": float(np.max(speeds)),
+            }
+            if first or was_ready != self.walk_ready:
+                status = "ok" if self.walk_ready else "walking blocked"
+                print(
+                    f"GRU standing speed P50 {p50:.4f} m/s, P95 {p95:.4f} m/s, "
+                    f"max {self.stand_metrics['speed_max']:.4f} m/s, specific-force "
+                    f"residual {self.stand_metrics['residual_median']:.3f} m/s^2 ({status})",
+                    flush=True,
+                )
         return velocity
-
-    def begin_session(self):
-        if self.frames < WARMUP:
-            raise ValueError("Incomplete GRU preflight")
-        residual, speed = np.asarray(self.rest).T
-        p95 = np.percentile(speed[WARMUP // 2 :], 95)
-        if np.median(residual) > 1.0 or p95 > 0.10:
-            raise ValueError(
-                f"GRU rest check failed (specific force residual {np.median(residual):.3f} m/s^2, "
-                f"speed P95 {p95:.4f} m/s). Check IMU axes, units and velocity"
-            )
-        print(f"GRU rest speed P95 {p95:.4f} m/s", flush=True)
-        # Starting the native helper can interrupt the 50 Hz stream. Rebuild
-        # history during WAIT/ALIGN/HOLD, well before the first policy request.
-        self.reset()
 
 
 def template():
@@ -112,7 +134,7 @@ def profile(data, unit_id, *, allow_policy=False, with_stand=False):
         *global_values,
         *np.column_stack((limits, nominal)).flatten(),
     ]
-    wire = ("G1PR1 " + " ".join(format(float(x), ".9g") for x in values)).encode()
+    wire = ("G1PR2 " + " ".join(format(float(x), ".9g") for x in values)).encode()
     # The native guard independently checks the complete profile before DDS init.
     return wire, limits[:, :2].copy()
 
@@ -155,6 +177,8 @@ class Responder:
         if phase != self.phase:
             label = "returning to stand" if switching and phase == 4 else PHASES[phase]
             print(f"Rig state {label}", flush=True)
+            if self.estimator is not None:
+                self.estimator.stop_stand_check()
             if not switching:
                 self.model.reset()
                 if self.handoff is not None:
@@ -163,7 +187,7 @@ class Responder:
         depth, state, exposure, _ = sample
         if np.shape(state.linear) != (3,) or not np.isfinite(state.linear).all():
             raise ValueError("Invalid body velocity")
-        reply = f"OK {seq}"
+        targets = ""
         if phase in (3, 4):
             if self.estimator is not None and self.estimator.frames < WARMUP:
                 raise ValueError("GRU history not ready for policy control")
@@ -182,8 +206,17 @@ class Responder:
                 self.model.commit(out["action"])
             target = np.clip(raw, *self.limits.T)
             self.clipped += int(np.count_nonzero(raw != target))
-            reply += " " + " ".join(format(float(v), ".9g") for v in target)
-        return reply.encode()
+            targets = " " + " ".join(format(float(v), ".9g") for v in target)
+
+        # Only the waiting phase can authorize the next manual walk request.
+        # A return to STAND includes a braking interval and a policy cross-fade.
+        waiting = (phase == 2 and self.handoff is None) or (
+            phase == 4 and self.handoff.weight == 0.0
+        )
+        if waiting and self.estimator is not None and self.estimator.stand_skip is None:
+            self.estimator.start_stand_check()
+        ready = waiting and (self.estimator is None or self.estimator.walk_ready)
+        return f"{'READY' if ready else 'OK'} {seq}{targets}".encode()
 
 
 def serve(interface, wire, responder, observe):
@@ -200,11 +233,15 @@ def serve(interface, wire, responder, observe):
             parent.settimeout(8)
             parent.sendall(wire)
             while True:
-                request = parent.recv(256)
+                try:
+                    request = parent.recv(256)
+                except ConnectionResetError:
+                    request = b""
                 if not request:
-                    raise RuntimeError(
-                        f"Rig helper exited with code {proc.wait(timeout=2)}"
-                    )
+                    code = proc.wait(timeout=2)
+                    if code == 0:
+                        return
+                    raise RuntimeError(f"Rig helper exited with code {code}")
                 parent.sendall(responder.answer(request.decode("ascii"), observe()))
         finally:
             parent.close()
@@ -252,6 +289,11 @@ def parse_args(argv=None):
     )
     run.add_argument("--depth", default="/camera/camera/depth/image_rect_raw")
     run.add_argument("--info", default="/camera/camera/depth/camera_info")
+    run.add_argument(
+        "--no-bridge",
+        action="store_true",
+        help="Use legacy in-process ROS/SDK2 subscriptions instead of the sensor bridge",
+    )
     velocity = run.add_mutually_exclusive_group()
     velocity.add_argument(
         "--odom", default="/odom", help="External pelvis velocity (default /odom)"
@@ -259,7 +301,7 @@ def parse_args(argv=None):
     velocity.add_argument(
         "--velocity-model",
         type=Path,
-        help="Experimental LowState-only GRU, requires bundled deploy/velocity.pt and SJ2",
+        help="Experimental LowState-only GRU, requires bundled deploy/velocity.pt",
     )
     run.add_argument("--pelvis-frame", help="Odometry child frame (default pelvis)")
     run.add_argument(
@@ -301,17 +343,13 @@ def main():
     if args.interface == "lo" or not (BIN / "stepjepa_motion").is_file():
         raise ValueError("Expected a rig interface and an opt-in native build")
 
-    import rclpy
-    from rclpy.qos import qos_profile_sensor_data
-    from sensor_msgs.msg import Image, CameraInfo
-
     torch.set_num_threads(1)
     estimator = (
         RigVelocity(args.velocity_model) if args.velocity_model is not None else None
     )
     if estimator is not None:
         print(
-            "Experimental GRU pelvis COM velocity from SJ2, no odometry fallback",
+            "Experimental GRU pelvis COM velocity (LowState only), no odometry fallback",
             flush=True,
         )
     else:
@@ -319,108 +357,151 @@ def main():
             f"Pelvis origin velocity from {args.odom} ({args.pelvis_frame})", flush=True
         )
     policy = Inference("cuda:0", 0, head)
-    samples = Samples()
-    rclpy.init(args=[])
-    node = rclpy.create_node("stepjepa_supported_rig")
-    node.create_subscription(
-        CameraInfo, args.info, samples.calibrate, qos_profile_sensor_data
-    )
-    node.create_subscription(
-        Image,
-        args.depth,
-        lambda msg: samples.append(samples.images, stamp(msg), msg),
-        qos_profile_sensor_data,
-    )
-    if estimator is None:
-        from nav_msgs.msg import Odometry
+    policy.warmup()
+    bridge = reader = node = executor = samples = None
+    rclpy_ready = False
 
-        node.create_subscription(
-            Odometry,
-            args.odom,
-            lambda msg: samples.append(samples.odometry, stamp(msg), msg),
-            qos_profile_sensor_data,
+    def run_observations(observe):
+        # Warm up CUDA before creating any publisher. Never retry after handoff.
+        deadline = time.monotonic() + 20
+        consecutive = 0
+        reason = "warming up"
+        while consecutive < WARMUP:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"No stable observation and inference stream ({reason}). "
+                    "Check that the RealSense depth/CameraInfo and the SDK2 state receiver."
+                )
+            started = time.monotonic()
+            try:
+                depth, state, exposure, _ = observe()
+                if estimator is not None and (
+                    np.max(np.abs(state.dq)) > 0.3
+                    or np.linalg.norm(state.angular) > 0.15
+                ):
+                    raise NotReady("Motion during sensor preflight")
+                if handoff is not None:
+                    handoff.target(
+                        policy, (depth, state, exposure, 0), (0, 0, 0), walk=False
+                    )
+                else:
+                    out = policy.step(depth, state, (0, 0, 0), exposure)
+                    if any(not np.isfinite(x).all() for x in out.values()):
+                        raise ValueError("Nonfinite warm-up")
+                if time.monotonic() - started >= DT:
+                    raise NotReady("Slow warm-up step")
+                consecutive += 1
+            except NotReady as exc:
+                reason = str(exc)
+                consecutive = 0
+                policy.reset()
+                if estimator is not None:
+                    estimator.reset()
+                if handoff is not None:
+                    handoff.reset()
+            time.sleep(max(0, started + DT - time.monotonic()))
+        policy.reset()
+        if estimator is not None:
+            # Starting the native helper can interrupt one 50 Hz sample. Clear
+            # history without checking velocity; the stand window measures it
+            # only after alignment and active standing have begun.
+            estimator.reset()
+        print(
+            "Supported rig, dual policy"
+            if handoff is not None
+            else "Supported rig, StepJEPA only"
+            if args.allow_policy
+            else "Supported rig, posture only",
+            flush=True,
         )
-    executor = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
-    executor.start()
-
-    def now():
-        return node.get_clock().now().nanoseconds * 1e-9
-
-    def feedback(age, msg):
-        if msg.mode_machine != cfg["machine"]:
-            raise ValueError("Feedback mode_machine differs from profile")
-        samples.append(samples.joints, now() - age, msg)
+        serve(
+            args.interface,
+            wire,
+            Responder(policy, limits, handoff, estimator),
+            observe,
+        )
 
     try:
-        if node.get_parameter("use_sim_time").value:
-            raise ValueError("Expected live system clock")
-        with Reader(args.interface, feedback, BIN / "stepjepa_state") as reader:
+        if not args.no_bridge:
+            bridge = start_sensor_bridge(
+                depth_topic=args.depth,
+                info_topic=args.info,
+                lowstate_topic="",
+                sdk2_interface=args.interface,
+                sdk2_binary=BIN / "stepjepa_state",
+                odom_topic=args.odom if estimator is None else "",
+            )
+            reader = SharedSensorsReader(bridge.path)
+            samples = SharedSamples(reader, bridge, expected_machine=cfg["machine"])
 
             def observe():
-                reader.check()
-                if not executor.is_alive() or not node.context.ok():
-                    raise RuntimeError("Lost ROS 2 subscriptions")
-                return samples.aligned(now(), False, args.pelvis_frame, estimator)
+                bridge.check()
+                return samples.aligned(time.time(), False, args.pelvis_frame, estimator)
 
-            # Warm up CUDA before creating any publisher. Never retry after handoff.
-            deadline = time.monotonic() + 20
-            consecutive = 0
-            reason = "warming up"
-            while consecutive < WARMUP:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError(
-                        f"No stable observation and inference stream ({reason})"
-                    )
-                started = time.monotonic()
-                try:
-                    depth, state, exposure, _ = observe()
-                    if estimator is not None and (
-                        np.max(np.abs(state.dq)) > 0.3
-                        or np.linalg.norm(state.angular) > 0.15
-                    ):
-                        raise NotReady("Motion during GRU preflight")
-                    if handoff is not None:
-                        handoff.target(
-                            policy, (depth, state, exposure, 0), (0, 0, 0), walk=False
-                        )
-                    else:
-                        out = policy.step(depth, state, (0, 0, 0), exposure)
-                        if any(not np.isfinite(x).all() for x in out.values()):
-                            raise ValueError("Nonfinite warm-up")
-                    if time.monotonic() - started >= DT:
-                        raise NotReady("Slow warm-up step")
-                    consecutive += 1
-                except NotReady as exc:
-                    reason = str(exc)
-                    consecutive = 0
-                    policy.reset()
-                    if estimator is not None:
-                        estimator.reset()
-                    if handoff is not None:
-                        handoff.reset()
-                time.sleep(max(0, started + DT - time.monotonic()))
-            if estimator is not None:
-                estimator.begin_session()
-            policy.reset()
-            print(
-                "Supported rig, dual policy"
-                if handoff is not None
-                else "Supported rig, StepJEPA only"
-                if args.allow_policy
-                else "Supported rig, posture only",
-                flush=True,
+            run_observations(observe)
+        else:
+            import rclpy
+            from rclpy.qos import qos_profile_sensor_data
+            from sensor_msgs.msg import CameraInfo, Image
+
+            samples = Samples()
+            rclpy.init(args=[])
+            rclpy_ready = True
+            node = rclpy.create_node("stepjepa_supported_rig")
+            node.create_subscription(
+                CameraInfo, args.info, samples.calibrate, qos_profile_sensor_data
             )
-            serve(
-                args.interface,
-                wire,
-                Responder(policy, limits, handoff, estimator),
-                observe,
+            node.create_subscription(
+                Image,
+                args.depth,
+                lambda msg: samples.append(samples.images, stamp(msg), msg),
+                qos_profile_sensor_data,
             )
+            if estimator is None:
+                from nav_msgs.msg import Odometry
+
+                node.create_subscription(
+                    Odometry,
+                    args.odom,
+                    lambda msg: samples.append(samples.odometry, stamp(msg), msg),
+                    qos_profile_sensor_data,
+                )
+            executor = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
+            executor.start()
+
+            def now():
+                return node.get_clock().now().nanoseconds * 1e-9
+
+            def feedback(age, msg):
+                if msg.mode_machine != cfg["machine"]:
+                    raise ValueError("Feedback mode_machine differs from profile")
+                samples.append(samples.joints, now() - age, msg)
+
+            if node.get_parameter("use_sim_time").value:
+                raise ValueError("Expected live system clock")
+            with Reader(args.interface, feedback, BIN / "stepjepa_state") as sdk2_reader:
+
+                def legacy_observe():
+                    sdk2_reader.check()
+                    if not executor.is_alive() or not node.context.ok():
+                        raise RuntimeError("Lost ROS 2 subscriptions")
+                    return samples.aligned(now(), False, args.pelvis_frame, estimator)
+
+                run_observations(legacy_observe)
     finally:
-        if rclpy.ok():
-            rclpy.shutdown()
-        executor.join(timeout=2)
-        node.destroy_node()
+        if reader is not None:
+            reader.close()
+        if bridge is not None:
+            bridge.close()
+        if rclpy_ready:
+            import rclpy
+
+            if rclpy.ok():
+                rclpy.shutdown()
+        if executor is not None:
+            executor.join(timeout=2)
+        if node is not None:
+            node.destroy_node()
 
 
 if __name__ == "__main__":

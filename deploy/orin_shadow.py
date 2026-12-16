@@ -8,68 +8,17 @@ from pathlib import Path
 import threading
 import time
 
-import cv2
 import numpy as np
 import torch
 
-from .g1 import DT, Head, Inference, K64, decode_lowstate, rotation
-from .monitor import LiveView
+from .errors import NotReady
+from .g1 import DT, Head, Inference, decode_lowstate, rotation
+from .monitor import LiveView, LiveViewProcess
 from .joystick import TOPIC, Receiver
 from .sdk2_state import READER, Reader
+from .shared_sensors import SharedSamples, SharedSensorsReader, SharedSticks, start_sensor_bridge
 from .velocity import VelocityEstimator, features
-
-
-class NotReady(Exception):
-    """Wait for aligned sensor data and restart the temporal window."""
-
-
-def stamp(msg):
-    t = msg.header.stamp
-    return t.sec + t.nanosec * 1e-9
-
-
-def rectify_grid(info):
-    """Rectified optical-Z (CameraInfo.P) to 64x36 training rays, pixel centers."""
-    p = np.asarray(info.p).reshape(3, 4)
-    if not np.isfinite(p).all() or min(p[0, 0], p[1, 1]) <= 0 or abs(p[0, 1]) + abs(p[1, 0]) > 1e-6:
-        raise ValueError("Invalid rectified depth CameraInfo.P")
-    v, u = np.mgrid[:36, :64]
-    x = (u + 0.5 - K64[0, 2]) * p[0, 0] / K64[0, 0] + p[0, 2]
-    y = (v + 0.5 - K64[1, 2]) * p[1, 1] / K64[1, 1] + p[1, 2]
-    return x.astype(np.float32), y.astype(np.float32)
-
-
-def read_depth(image, info, maps):
-    if (image.width, image.height, image.header.frame_id) != (
-        info.width,
-        info.height,
-        info.header.frame_id,
-    ):
-        raise NotReady("Depth image and CameraInfo do not match")
-    formats = {"16UC1": ("u2", 0.001), "32FC1": ("f4", 1.0)}
-    if image.encoding not in formats:
-        raise ValueError("Expected rectified 16UC1 (mm) or 32FC1 (m) depth")
-    fmt, scale = formats[image.encoding]
-    dtype = np.dtype((">" if image.is_bigendian else "<") + fmt)
-    if image.step < image.width * dtype.itemsize:
-        raise ValueError("Invalid depth row stride")
-    raw = np.ndarray(
-        (image.height, image.width),
-        buffer=memoryview(image.data),
-        dtype=dtype,
-        strides=(image.step, dtype.itemsize),
-    )
-    z = cv2.remap(
-        raw.astype(dtype.newbyteorder("="), copy=False),
-        *maps,
-        interpolation=cv2.INTER_NEAREST,
-        borderMode=cv2.BORDER_CONSTANT,
-    )
-    z = z.astype(np.float32) * scale
-    z[~np.isfinite(z) | (z < 0.10)] = 0
-    if not (z[18:, 16:-16] > 0).any():
-        raise NotReady("No depth in policy crop")
-    return np.minimum(z, 2.5)
+from .vision import read_depth, rectify_grid, stamp
 
 
 class Samples:
@@ -154,11 +103,13 @@ def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None, 
         label = "ESTIMATED VELOCITY / READ ONLY"
     if trace is not None:
         trace.write("ros_time_s,vx_m_s,vy_m_s,vz_m_s,resets\n")
-    while executor.is_alive() and node.context.ok():
+    while (executor is None or executor.is_alive()) and (node is None or node.context.ok()):
         time.sleep(max(0.0, deadline - time.monotonic()))
         now = time.monotonic()
         if sdk2 is not None:
             sdk2.check()
+        if hasattr(samples, "check"):
+            samples.check()
         if args.seconds and now - start >= args.seconds:
             break
         deadline += DT
@@ -177,7 +128,7 @@ def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None, 
                     sticks = remote.read()
                 except ValueError as exc:
                     raise NotReady(str(exc)) from exc
-            ros_time = node.get_clock().now().nanoseconds * 1e-9
+            ros_time = node.get_clock().now().nanoseconds * 1e-9 if node is not None else time.time()
             depth, state, exposure, age = samples.aligned(
                 ros_time, args.stationary, args.pelvis_frame, estimator
             )
@@ -203,7 +154,7 @@ def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None, 
         count += 1
         durations.append(elapsed)
         ages.append(age * 1000)
-        if count % 5 == 1:
+        if view is not None and count % 5 == 1:
             if sticks is not None:
                 out["sticks"] = sticks
             view.publish(dict(t=now - start, inference_ms=elapsed, age_ms=age * 1000, **out), label)
@@ -216,7 +167,16 @@ def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None, 
                 flush=True,
             )
             last_report = now
-    if not executor.is_alive() and node.context.ok():
+    elapsed_total = time.monotonic() - start
+    if durations:
+        print(
+            f"finished: {count} samples in {elapsed_total:.1f} s "
+            f"({count / elapsed_total:.1f} Hz), resets={resets}, "
+            f"inference P95={np.percentile(durations, 95):.1f} ms, "
+            f"depth age P95={np.percentile(ages, 95):.1f} ms",
+            flush=True,
+        )
+    if executor is not None and not executor.is_alive() and node is not None and node.context.ok():
         raise RuntimeError("ROS subscriber thread stopped")
     if not durations:
         raise RuntimeError("No synchronized samples received")
@@ -225,7 +185,12 @@ def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None, 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--device", default="cuda:0")
-    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--port", type=int, default=8765, help="Port for the optional --view dashboard")
+    p.add_argument(
+        "--view",
+        action="store_true",
+        help="Serve the read-only diagnostic dashboard (off by default to protect 50 Hz timing)",
+    )
     p.add_argument("--seconds", type=float, default=0, help="0 runs until Ctrl+C")
     p.add_argument(
         "--stationary", action="store_true", help="Static inspection only, assume zero base speed"
@@ -258,6 +223,16 @@ def main():
     velocities.add_argument("--odom", default="/odom")
     velocities.add_argument("--velocity-model", type=Path, help="Experimental LowState-only COM estimator")
     p.add_argument("--velocity-csv", type=Path, help="New CSV for shadow estimates in pelvis axes")
+    p.add_argument(
+        "--no-bridge",
+        action="store_true",
+        help="Read ROS topics in this process instead of using the sensor bridge",
+    )
+    p.add_argument(
+        "--view-in-process",
+        action="store_true",
+        help="With --view, render the dashboard in this process instead of a child process",
+    )
     args = p.parse_args()
     if args.sdk2_interface is not None and (not args.sdk2_interface or not READER.is_file()):
         p.error("SDK2 requires an interface and a built outputs/sdk2/stepjepa_state")
@@ -269,9 +244,6 @@ def main():
         p.error("Static inspection requires zero command")
     if not args.stationary and not args.head:
         p.error("Supply a measured --head for moving observations")
-    import rclpy
-    from rclpy.qos import qos_profile_sensor_data
-    from sensor_msgs.msg import Image, CameraInfo
 
     torch.set_num_threads(1)
     head = Head()
@@ -286,51 +258,104 @@ def main():
     estimator = VelocityEstimator(args.velocity_model) if args.velocity_model else None
     if estimator is not None:
         print("Experimental simulation-trained COM estimate, no odometry, read-only.")
-    policy = Inference(args.device, 0, head)
-    samples = Samples()
-    view = LiveView(args.port)
-    print(f"READ ONLY on 127.0.0.1:{args.port}", flush=True)
-    rclpy.init(args=[])
-    node = rclpy.create_node("stepjepa_shadow")
-
-    def subscribe(typ, topic, callback):
-        node.create_subscription(typ, topic, callback, qos_profile_sensor_data)
-
-    subscribe(CameraInfo, args.info, samples.calibrate)
-    subscribe(Image, args.depth, lambda msg: samples.append(samples.images, stamp(msg), msg))
-
-    def on_joint(age, msg):
-        samples.append(samples.joints, node.get_clock().now().nanoseconds * 1e-9 - age, msg)
-
-    if not args.sdk2_interface:
-        from unitree_hg.msg import LowState
-
-        subscribe(LowState, args.lowstate, lambda msg: on_joint(0, msg))
-    if not args.stationary and estimator is None:
-        from nav_msgs.msg import Odometry
-
-        subscribe(Odometry, args.odom, lambda msg: samples.append(samples.odometry, stamp(msg), msg))
-    remote = None
-    if args.joystick is not None:
-        remote = Receiver()
-        remote.subscribe(node, args.joystick)
-        print("Shadow input only. Other controllers may still act on the sticks.", flush=True)
-    executor = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
-    executor.start()
+    bridge_mode = not args.no_bridge
+    node = executor = remote = bridge = reader = view = samples = None
+    rclpy_ready = False
+    on_joint = None
     try:
-        if args.sdk2_interface and node.get_parameter("use_sim_time").value:
+        if bridge_mode:
+            odom_topic = args.odom if (not args.stationary and estimator is None) else ""
+            joystick_topic = args.joystick if args.joystick is not None else ""
+            bridge = start_sensor_bridge(
+                depth_topic=args.depth,
+                info_topic=args.info,
+                lowstate_topic=args.lowstate,
+                sdk2_interface=args.sdk2_interface or "",
+                sdk2_binary=READER if args.sdk2_interface else "",
+                odom_topic=odom_topic,
+                joystick_topic=joystick_topic,
+            )
+            reader = SharedSensorsReader(bridge.path)
+            samples = SharedSamples(reader, bridge)
+            remote = SharedSticks(reader) if args.joystick is not None else None
+            if args.joystick is not None:
+                print("Shadow input only. Other controllers may still act on the sticks.", flush=True)
+
+        policy = Inference(args.device, 0, head)
+        if torch.device(args.device).type == "cuda":
+            print("Warming up CUDA inference...", flush=True)
+            policy.warmup()
+        if hasattr(samples, "check"):
+            samples.check()
+
+        if args.view:
+            view = LiveView(args.port) if args.view_in_process else LiveViewProcess(args.port)
+            view_port = args.port if args.view_in_process else view.port
+            print(f"READ ONLY dashboard on 127.0.0.1:{view_port}", flush=True)
+        else:
+            print(
+                "READ ONLY inference running (web dashboard disabled; pass --view to enable).",
+                flush=True,
+            )
+
+        if not bridge_mode:
+            import rclpy
+            from rclpy.qos import qos_profile_sensor_data
+            from sensor_msgs.msg import CameraInfo, Image
+
+            samples = Samples()
+            rclpy.init(args=[])
+            rclpy_ready = True
+            node = rclpy.create_node("stepjepa_shadow")
+
+            def subscribe(typ, topic, callback):
+                node.create_subscription(typ, topic, callback, qos_profile_sensor_data)
+
+            subscribe(CameraInfo, args.info, samples.calibrate)
+            subscribe(Image, args.depth, lambda msg: samples.append(samples.images, stamp(msg), msg))
+
+            def on_joint(age, msg):
+                samples.append(samples.joints, node.get_clock().now().nanoseconds * 1e-9 - age, msg)
+
+            if not args.sdk2_interface:
+                from unitree_hg.msg import LowState
+
+                subscribe(LowState, args.lowstate, lambda msg: on_joint(0, msg))
+            if not args.stationary and estimator is None:
+                from nav_msgs.msg import Odometry
+
+                subscribe(Odometry, args.odom, lambda msg: samples.append(samples.odometry, stamp(msg), msg))
+            if args.joystick is not None:
+                remote = Receiver()
+                remote.subscribe(node, args.joystick)
+                print("Shadow input only. Other controllers may still act on the sticks.", flush=True)
+            executor = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
+            executor.start()
+
+        if not bridge_mode and args.sdk2_interface and node.get_parameter("use_sim_time").value:
             raise ValueError("SDK2 needs the system clock, disable ROS simulated time")
-        with (Reader(args.sdk2_interface, on_joint) if args.sdk2_interface else nullcontext()) as sdk2:
+        sdk2_ctx = Reader(args.sdk2_interface, on_joint) if (not bridge_mode and args.sdk2_interface) else nullcontext()
+        with sdk2_ctx as sdk2:
             with (args.velocity_csv.open("x") if args.velocity_csv else nullcontext()) as trace:
                 stream(args, node, samples, policy, view, executor, remote, sdk2, estimator, trace)
     except KeyboardInterrupt:
         pass
     finally:
-        if rclpy.ok():
-            rclpy.shutdown()
-        executor.join(timeout=2)
-        node.destroy_node()
-        view.close()
+        if view is not None:
+            view.close()
+        if reader is not None:
+            reader.close()
+        if bridge is not None:
+            bridge.close()
+        if rclpy_ready:
+            import rclpy
+
+            if rclpy.ok():
+                rclpy.shutdown()
+        if executor is not None:
+            executor.join(timeout=2)
+        if node is not None:
+            node.destroy_node()
 
 
 if __name__ == "__main__":
