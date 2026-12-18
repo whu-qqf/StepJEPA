@@ -26,3 +26,4 @@ experiments/
 
 # Small simulation-trained LowState estimator for read-only shadow tests.
 !deploy/velocity.pt
+!deploy/stepjepa/weights/student_stage2_*.pt

@@ -11,11 +11,21 @@ from fpm.observation_history import HISTORY_OFFSETS, mask_random_half
 
 
 class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
-    def __init__(self, env, *, bev_checkpoint=None, closed_loop_mode=None, **kwargs):
+    def __init__(
+        self, env, *, bev_checkpoint=None, closed_loop_mode=None,
+        actor_state_noise=False, action_delay_steps=0, camera_jitter=False, **kwargs,
+    ):
         if closed_loop_mode not in ("elev_support", "elev_only", "depth8_only"):
             raise ValueError("A supported closed-loop student mode is required")
+        if action_delay_steps < 0:
+            raise ValueError("action_delay_steps must be nonnegative")
+        if camera_jitter:
+            raise ValueError("Camera extrinsic jitter is disabled until calibrated ranges are specified")
         self.cached = None
         self.closed_loop_mode = closed_loop_mode
+        self.actor_state_noise = bool(actor_state_noise)
+        self.action_delay_steps = int(action_delay_steps)
+        self.camera_jitter = bool(camera_jitter)
         self.evaluation_occlusion = None
         super().__init__(env, **kwargs)
         self.depth_term, self.depth_params = delayed_observation(self.unwrapped)
@@ -33,6 +43,8 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
         self.alignment_debug = None
         self.closed_loop_strip = torch.zeros((self.num_envs, 18, 32), device=self.device, dtype=torch.bool)
         self.closed_loop_strip_enabled = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        self.action_delay = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
+        self.requested_action = torch.zeros((self.num_envs, self.num_actions), device=self.device)
         if closed_loop_mode != "depth8_only" and bev_checkpoint is None:
             raise ValueError("BEV-SRU checkpoint is required for elevation students")
         if closed_loop_mode != "depth8_only":
@@ -40,6 +52,23 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
             self._bev_project = project_bev
             self._bev_model_verified = False
         self._find_closed_loop_scan()
+        teacher_corruption = bool(self.unwrapped.cfg.observations.policy.enable_corruption)
+        if self.actor_state_noise or self.action_delay_steps:
+            if teacher_corruption:
+                raise RuntimeError("Teacher policy corruption must be disabled when student-side DR is enabled")
+            scan = self.unwrapped.cfg.observations.policy.foothold_scan
+            if scan.noise is not None:
+                raise RuntimeError("Teacher foothold observation noise must be disabled")
+            if any(scan.params.get(k) != (0.0, 0.0) for k in ("xy_drift_range", "z_drift_range")):
+                raise RuntimeError("Teacher foothold drift must be disabled")
+        print(
+            "[DR CONFIG] teacher_corruption=%s foothold_scan_noise=%s actor_state_noise=%s "
+            "action_delay_steps=%d camera_jitter=%s closed_loop_state_clean=True" % (
+                teacher_corruption,
+                self.unwrapped.cfg.observations.policy.foothold_scan.noise is not None,
+                self.actor_state_noise, self.action_delay_steps, self.camera_jitter,
+            ), flush=True,
+        )
         seed = self.unwrapped.cfg.seed
         self.strip_rng = torch.Generator(device=self.device).manual_seed(
             torch.initial_seed() if seed is None else seed
@@ -65,6 +94,7 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
     def _observe_closed_loop(self, obs, reset):
         env = self.unwrapped
         reset = reset.bool()
+        self._resample_domain_randomization(reset)
         self.age[reset] = 0
         self.depth_term.reset(reset.nonzero().flatten())
         camera = env.scene["depth_camera"]
@@ -76,7 +106,6 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
         state = torch.cat((robot.root_lin_vel_b, robot.root_ang_vel_b, robot.projected_gravity_b,
                            robot.joint_pos, robot.joint_vel, env.action_manager.action,
                            env.command_manager.get_command("base_velocity")), dim=-1)
-
         if self.closed_loop_steps == 0:
             self.closed_loop_episode_start.zero_()
         next_index = self.closed_loop_steps
@@ -200,7 +229,10 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
         support_patches = torch.where(valid, support_patches, 0)
         foothold_height = torch.cat((feet_body, height_patches), dim=-1).flatten(1)
         foothold_support = support_patches.flatten(1)
-        student = torch.cat((state_history[:, -1], foothold_height), dim=-1)
+        actor_state = state_history[:, -1]
+        if self.actor_state_noise:
+            actor_state = self._corrupt_body_state(actor_state)
+        student = torch.cat((actor_state, foothold_height), dim=-1)
         if self.closed_loop_mode == "elev_support":
             student = torch.cat((student, foothold_support), dim=-1)
         obs = obs.clone()
@@ -268,7 +300,12 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
         return self.cached
 
     def step(self, actions):
-        obs, rewards, dones, extras = super().step(actions)
+        if self.action_delay_steps:
+            applied_actions = torch.where(self.action_delay[:, None] == 0, actions, self.requested_action)
+            self.requested_action.copy_(actions)
+        else:
+            applied_actions = actions
+        obs, rewards, dones, extras = super().step(applied_actions)
         self.age += 1
         return self.observe(obs, dones.reshape(-1).bool()), rewards, dones, extras
 
@@ -282,3 +319,26 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
             self.closed_loop_steps = 0
             obs = self.observe(obs, torch.ones_like(self.age, dtype=torch.bool))
         return obs, extras
+
+    @torch.no_grad()
+    def _resample_domain_randomization(self, reset):
+        if not reset.any():
+            return
+        ids = reset.nonzero(as_tuple=False).flatten()
+        if self.action_delay_steps:
+            self.action_delay[ids] = torch.randint(
+                0, self.action_delay_steps + 1, (len(ids),), device=self.device
+            )
+        else:
+            self.action_delay[ids] = 0
+        self.requested_action[ids] = 0.0
+
+    @staticmethod
+    def _corrupt_body_state(state):
+        state = state.clone()
+        state[:, 0:3] += torch.rand_like(state[:, 0:3]) * .20 - .10
+        state[:, 3:6] += torch.rand_like(state[:, 3:6]) * .10 - .05
+        state[:, 6:9] += torch.rand_like(state[:, 6:9]) * .06 - .03
+        state[:, 9:38] += torch.rand_like(state[:, 9:38]) * .02 - .01
+        state[:, 38:67] += torch.rand_like(state[:, 38:67]) * .40 - .20
+        return state

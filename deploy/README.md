@@ -4,13 +4,13 @@
 
 [中文部署手册](G1_ORIN_zh.md) · See [G1-29 Sim2Sim and Orin shadow inference](G1_ORIN.md) for the read-only live dashboard, sensor contract, and offline replay.
 
-`stepjepa/` contains a simulator independent inference runtime and the evaluated `elev_support` Stage 2, iteration 1500 weights. The bundle includes the actor, frozen recurrent elevation and support model, and paired WYS foothold predictor. A platform adapter supplies calibrated camera input, robot state, and motor commands.
+`stepjepa/` contains a simulator independent inference runtime and the `elev_support` Stage 2, iteration 3000 weights from the unified domain-randomized run. Stage 2 was split across a 1,000-update process and a restarted 2,000-update process. The bundle includes the actor, frozen recurrent elevation and support model, and paired WYS foothold predictor. A platform adapter supplies calibrated camera input, robot state, and motor commands.
 
 The checked in TorchScript bundle is ready to load. To export it again from training artifacts, run from the repository root in an environment with PyTorch:
 
 ```bash
 python deploy/stepjepa/export_bundle.py \
-  --student /path/to/stage2_1500.pt \
+  --student /path/to/stage2_final.pt \
   --reconstructor /path/to/bev_sru_jepa.pt \
   --foothold-model /path/to/foot_model_29002.pt
 ```

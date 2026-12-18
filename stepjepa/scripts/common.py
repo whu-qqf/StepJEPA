@@ -11,7 +11,11 @@ from fpm.foot_pred import latest_foot_model
 from fpm.vecenv import FiniteRslRlVecEnvWrapper
 
 
-def make_env_and_policy(task: str, env_cfg, agent_cfg, checkpoint: str, device: str | None = None, *, render_mode=None, bev_checkpoint=None, closed_loop_mode=None):
+def make_env_and_policy(
+    task: str, env_cfg, agent_cfg, checkpoint: str, device: str | None = None, *,
+    render_mode=None, bev_checkpoint=None, closed_loop_mode=None,
+    actor_state_noise=False, action_delay_steps=0, camera_jitter=False,
+):
     run_dir = os.path.dirname(os.path.abspath(checkpoint))
     env_cfg.log_dir = run_dir
     env_cfg.load_run_dir = run_dir
@@ -26,13 +30,18 @@ def make_env_and_policy(task: str, env_cfg, agent_cfg, checkpoint: str, device: 
         from fpm.hiking_camera import camera_cfg
 
         env_cfg.scene.depth_camera = camera_cfg()
+        env_cfg.observations.policy.foothold_scan.params.update(train_fpm=False, force_model=True)
         env_cfg.observations.policy.foothold_scan.noise = None
         env_cfg.observations.policy.foothold_scan.params.update(xy_drift_range=(0., 0.), z_drift_range=(0., 0.))
         for group in (env_cfg.observations.policy, env_cfg.observations.critic):
             group.foothold_scan.params.update(train_fpm=False, force_model=True)
         agent_cfg.algorithm.symmetry_cfg = None
         wrapper = ElevPolicyEnv
-        options = dict(bev_checkpoint=bev_checkpoint, closed_loop_mode=closed_loop_mode)
+        options = dict(
+            bev_checkpoint=bev_checkpoint, closed_loop_mode=closed_loop_mode,
+            actor_state_noise=actor_state_noise, action_delay_steps=action_delay_steps,
+            camera_jitter=camera_jitter,
+        )
     env = wrapper(gym.make(task, cfg=env_cfg, render_mode=render_mode), clip_actions=agent_cfg.clip_actions, **options)
     train_cfg = agent_cfg.to_dict()
     ppo_args = set(signature(PPO.__init__).parameters)
