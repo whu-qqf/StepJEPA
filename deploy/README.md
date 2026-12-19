@@ -1,5 +1,7 @@
 # StepJEPA deployment
 
+G1-29 单策略离线验证与起步诊断见 `G1_SIM_VALIDATION_zh.md`。
+
 [G1-29 现场部署速查 · GitHub 与断网两种路径](G1_FIELD_zh.md)
 
 [中文部署手册](G1_ORIN_zh.md) · See [G1-29 Sim2Sim and Orin shadow inference](G1_ORIN.md) for the read-only live dashboard, sensor contract, and offline replay.

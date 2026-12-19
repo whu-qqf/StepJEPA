@@ -1,0 +1,48 @@
+# StepJEPA G1-29 离线起步与关节诊断
+
+## 这次对比的结论
+
+在同一套单策略控制器下，DR 3000 能在两套仿真配置中站立 60 秒，低速起步仍有明显问题。旧部署草案下，DR 3000 在 0.22 至 0.30 m/s 的五个直行测试中均触发保护。当前结果不支持直接上机行走。
+
+控制代码取自主分支 ae91423，DR 包取自 d58dae0。旧包取自 ae91423 的完整 weights 目录。两包的训练过程与检查点轮次均有差异，不能将行为差异全部归因于 DR。所有时间从单策略接管开始计算。
+
+| 对照条件 | 旧版 1500 | DR 3000 |
+|---|---|---|
+| 旧草案，零速 | 2.060 s 腰部滚转角超限，3.586 s 倾角停止 | 60 s 站立，峰值倾角 0.995° |
+| 仿真测试配置，0.18 m/s 持续 8 s | 前向积分 1.007 m，双脚交替卸载 | 前向积分 0.046 m，两脚持续承重 |
+| 旧草案，0.30 m/s | 在 2.056 s 腰部滚转角超限 | 在 2.662 s 右踝俯仰角速度超限，3.504 s 倾角停止 |
+| 仿真测试配置，0.30 m/s 走停 | 结束时 x = 0.667 m，无锁零 | 结束时 x = 0.550 m，无锁零 |
+
+- **起步**。在 2 s 零速后下发前进指令。DR 3000 在两套参数下的 long18 都未形成步态，8 秒内两脚各自法向接触力最低仍大于 145 N。默认采用理想骨盆速度，故 GRU 误差并非复现这一现象的必要条件。
+- **松杆**。旧草案 release20 在 4.4 s 撤掉 0.20 m/s 指令，6.036 s 左踝速度越限，6.216 s 角速度保护停止。仅看指令期间或最终位移会漏掉这一段。
+- **踝与腰**。旧草案 walk30 的首次越限是右踝俯仰 slot 10，实测 5.058 rad/s，阈值 5 rad/s。CPU 与 CUDA 首次锁零时刻一致。walk28 首次越限在左踝 slot 4。单独改变虚拟踝目标变化率后，walk30 也变成左踝先越限，仍因倾角终止。改变虚拟腰部变化率后 turn 可结束，walk30 仍失稳。首次报警只表明哪个量先越界，不能据此断定关节映射错误或某侧硬件故障。
+- **地形**。仿真测试配置下，stairs 和 stones 分别在 7.122 s 和 5.566 s 因右踝角度越界而锁零，未完成路线。普通 sim2sim 的 0.6 m/s 楼梯样本用于推理回归，绕过了实际控制器的指令整形，不可作为这个测试的通过依据。
+
+## 复现
+
+从仓库根目录运行。使用带 PyTorch、MuJoCo、SciPy、OpenCV、Matplotlib、FFmpeg 和 CMake 的环境，SDK2_ROOT 指向本地 Unitree SDK2 源码。当前使用 MuJoCo 3.11.0。只编译离线适配器。
+
+```bash
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MUJOCO_GL=egl
+python -m deploy.fetch_g1
+cmake -S deploy/sdk2 -B outputs/rig -DSDK2_ROOT="$SDK2_ROOT" -DCMAKE_BUILD_TYPE=Release
+cmake --build outputs/rig --target stepjepa_sim_drive -j2
+python -m unittest stepjepa.tests.test_rig_sim -v
+out=outputs/stand_walk_validation
+python -m deploy.rig_sim quiet stand long18 release20 walk30 restart turn curve stairs stones \
+    --output "$out/fixture" --jobs 3
+python -m deploy.rig_report --video "$out"/fixture/*/trace.npz
+python -m deploy.rig_index "$out"
+```
+
+打开输出目录中的 index.html 查看回放，summary.csv 保存跨工况汇总。每个工况目录包含 trace.npz、trace.png、replay.mp4、result.json、native.log 和 policy.log。重复运行请使用新的输出目录。已有实机 rig 保存的 NPZ 可以单独交给 `python -m deploy.rig_report /path/to/trace.npz` 生成关节曲线和 .joints.json，无需连接机器人。
+
+## 分组与读数
+
+- fixture 使用测试夹具参数。draft 是历史部署压缩包中的 profile.policy.draft.json，SHA256 为 46247a17e3ef01d818238459d08544f3c14b4fca5eecb04994857718551547fd。没有证据表明它与最后一次 Orin 实测一致。使用 --profile 指定本地单策略配置文件，仿真使用虚拟设备标识。旧配置文件不随仓库发布。
+- 主批次各 28 组，含速度扫描、停走、转向、台阶、踏石、深度或里程计延迟 40 ms、IMU 延迟 10 ms、响应延迟或抖动、摩擦、负载、侧推、质心速度与 GRU 估速。额外 18 组只在虚拟内存中改变关节目标变化率，另有 3 组 CUDA 复核。old_fixture 和 old_draft 为两套参数各 6 组旧权重对照。共 89 条确定性回放，不能当作独立成功率样本。
+- 500 Hz MuJoCo 通过进程管道复用 drive.hpp 的控制和保护逻辑，50 Hz 使用 Responder 和实际 TorchScript 推理。对齐期间虚拟支架固定初姿，接管后才进行动力学积分。未模拟真实 DDS、ROS 传输、硬件时钟与真实电机。默认估速输入为骨盆原点线速度在机体系的表达。
+- active_forward_m 积分正向指令且未锁零时的实测机身前向速度。卸载按该段单脚法向力低于 1 N 计时。end_x_m 是世界系末位置，可能包含失稳滑移。duration 仅表示跑到预定时长。zero_latch_s 表示速度指令锁零，关节控制仍在运行。
+- 全量回归 57 项，含子测试共 7 处失败。4 处低速行走距离不足，3 处 GRU 速度误差超阈值。可选 SDK2 DDS 回环未编译，跳过 1 项。旧参考轨迹已按新权重重新生成，行为门槛保留。
+
+下一轮应使用现场相同的权重摘要、实际 profile、控制 trace 和带时间戳的 ROS 里程计核对。优先比较腰部和双踝的策略原始目标、限幅目标、实际发送目标及反馈，按第一次锁零对齐前后时间线。不要把离线夹具参数用于实机。

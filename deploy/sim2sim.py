@@ -27,7 +27,7 @@ from .g1 import (
 from .sim_drive import MODES, SimDrive, drive_summary
 
 
-def scene(xml_path, stairs, rise, tread):
+def scene(xml_path, stairs, rise, tread, *, stones=False):
     if not xml_path.is_file():
         raise FileNotFoundError(f"{xml_path} missing. Run python -m deploy.fetch_g1")
     tree = ET.parse(xml_path).getroot()
@@ -40,6 +40,15 @@ def scene(xml_path, stairs, rise, tread):
     ET.SubElement(visual, "headlight", diffuse=".45 .45 .48", ambient=".45 .45 .48", specular=".2 .2 .2")
     ET.SubElement(world, "light", pos="3 -2 5", dir="-.3 .4 -1", diffuse=".65 .64 .6")
     ET.SubElement(world, "geom", type="plane", size="0 0 .05", rgba=".67 .72 .77 1")
+    if stones:
+        if stairs:
+            raise ValueError("Use stairs or stones separately")
+        # Shallow gaps so the original plane remains the catch surface.
+        for i in range(5):
+            x = 1.0 + i * 0.40
+            ET.SubElement(world, "geom", type="box", name=f"stone_{i}",
+                          pos=f"{x} {(-1)**i * .045} .05", size=".16 .24 .05",
+                          rgba=".40 .48 .57 1")
     for i in range(stairs):
         height = (i + 1) * rise
         width = 6 if i == stairs - 1 else tread

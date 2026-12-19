@@ -27,3 +27,6 @@ if(STEPJEPA_MOTION)
     stepjepa_node(stepjepa_drive_test ../../stepjepa/tests/sdk2_drive.cpp)
     target_include_directories(stepjepa_drive_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
+
+# Pipe-only MuJoCo driver. Independent of the live motion build option.
+stepjepa_node(stepjepa_sim_drive sim_drive.cpp)
