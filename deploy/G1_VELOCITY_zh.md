@@ -59,3 +59,34 @@ python -m deploy.velocity_audit --trace "${TRACE:?set TRACE}" \
 报告中的 first_latch_s 从第一条保留的驱动记录开始。存在锁零时，first_latch.csv 按时间列出前后各 250 ms 的膝、踝、腰滚转及当时速度越限的其他关节。按 seq 匹配最近完成的策略响应。policy_raw、policy_clipped、requested、before_rate、before_effort、target、position 依次显示策略输出到实际反馈。锁零时原生端可以重置目标，应核对前一帧。velocity 为关节实测角速度，单位 rad/s。时间窗内可能多次复用同一反馈 tick。锁零也可能由按键、位置或力矩触发，报告中的速度越限需要同当时的原生控制日志交叉核对。
 
 现场请保留 pairs.npz、report.json、原始 trace、配置、控制终端日志及权重版本，注明每个采集阶段的起止时刻。勿将设备配置和原始现场数据提交到公共仓库。
+
+## 5. 默认 GC 下复测采集连续性
+
+旧版 cf13bfd 在列表中保留整条 LowState 消息，包含每个关节的 Python 对象。现场两次 30 秒对照中，第二代 GC 分别暂停约 156 和 148 ms，Reader 与 ROS 回调在同一时间段停顿。修订版每个采样点立即把状态转换为 67 维数值特征，并把里程计字段写入预分配数组。只读 CLI 保留 Python 默认 GC 策略。采集结束后运行 GRU。已有 NPZ 可继续由 velocity_audit 读取。
+
+保持静止及原有防护，在仓库根目录使用两个独立的 Python 进程顺序复测。下方是已确认使用 enP8p1s0 和 /dog_odom 的现场参数。只需已有的 outputs/sdk2/stepjepa_state，勿同时运行其他采集或控制程序。
+
+```bash
+source /workspace/unitree-jetson-container/env.sh
+PY=/opt/conda/envs/robomimic/bin/python
+mkdir -p outputs/velocity
+RUN=$(mktemp -d outputs/velocity/gc-recheck.XXXXXX)
+echo "$RUN"
+for SEC in 30 120; do
+    "$PY" -m deploy.compare_velocity --interface enP8p1s0 \
+      --odom /dog_odom --pelvis-frame robot_center \
+      --seconds "$SEC" --output "$RUN/$SEC.npz" >"$RUN/$SEC.log" 2>&1
+    status=$?
+    cat "$RUN/$SEC.log"
+    if test -f "$RUN/$SEC.npz"; then
+        "$PY" -m deploy.velocity_audit --pairs "$RUN/$SEC.npz" --output "$RUN/audit-$SEC" || break
+        cat "$RUN/audit-$SEC/report.json"
+    fi
+    if test "$status" -ne 0; then break; fi
+done
+```
+
+- 两轮均需检查完整配对、invalid_intervals 为 0、timing.gc_enabled 为 true、gc_events_dropped 为 0。保留原有 10–35 ms 采样间隔与 60 ms 回调新鲜度检查，不用插值或切段代替整轮检查。
+- native_timing 三列依次为 C++ 单调接收秒、Python Reader 回调入口秒、tick。gc_events 三列为回收代数、开始秒、结束秒。捕获窗口为 capture_window_s。timing.longest_intervals 分别列出 C++、Reader、降采样和里程计回调的最长间隔及其与 GC 重叠的时长。pipe_and_decode_ms 包含进程调度、管道传输和解析，不能直接推算管道占用率。
+- 两个时钟差值约 650 秒的问题独立处理。callback_minus_header_deviation_ms 表示减去本轮中位数后剩余的偏差，仅用于看抖动。先在 Orin 用 `ros2 topic info /dog_odom -v` 确认发布者，在发送端核对 header.stamp 来源和系统时钟同步状态。不得把该常数直接从控制输入中扣除。
+- 默认部署桥接进程以 128 个共享内存槽循环保存关节状态，只保留最新里程计。只读采集结果不能证明桥接进程从未发生调度暂停，也不能解释先前实机抖动。此次修改不改变正式控制路径、估速输入和保护。

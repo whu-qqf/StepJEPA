@@ -22,9 +22,59 @@ def stats(x):
     )
 
 
+def timing_summary(data):
+    start, end = data["capture_window_s"]
+    native = data["native_timing"]
+    packets = data["odom_packets"][:, 0]
+    ros = packets[(packets >= start) & (packets < end)]
+    events = data["gc_events"]
+    pauses = 1000 * (events[:, 2] - events[:, 1])
+    result = dict(
+        gc_enabled=bool(data["gc_enabled"]),
+        gc_count=len(events),
+        gen2_count=int(np.count_nonzero(events[:, 0] == 2)),
+        gc_events_dropped=int(data["gc_events_dropped"]),
+        max_gc_pause_ms=float(np.max(pauses, initial=0)),
+        native_packets=len(native),
+        pipe_and_decode_ms=stats(1000 * (native[:, 1] - native[:, 0])),
+    )
+    gaps = {}
+    for name, stamps in (
+        ("native", native[:, 0]),
+        ("reader", native[:, 1]),
+        ("sample", data["state_s"]),
+        ("odom", ros),
+    ):
+        if len(stamps) < 2:
+            continue
+        i = int(np.argmax(np.diff(stamps)))
+        a, b = stamps[i : i + 2]
+        overlap = np.maximum(
+            0, np.minimum(events[:, 2], b) - np.maximum(events[:, 1], a)
+        )
+        gaps[name] = dict(
+            start_s=float(a - start),
+            end_s=float(b - start),
+            duration_ms=float(1000 * (b - a)),
+            gc_overlap_ms=float(1000 * overlap.sum()),
+        )
+        if name == "native":
+            gaps[name]["tick_delta"] = (
+                int(native[i + 1, 2]) - int(native[i, 2])
+            ) % 2**32
+    result["longest_intervals"] = gaps
+    return result
+
+
 def velocity_summary(data):
     t = data["state_s"]
     result = dict(samples=len(t), period_ms=stats(1000 * np.diff(t)))
+    intervals = np.diff(t)
+    result["invalid_intervals"] = int(
+        np.count_nonzero((intervals < 0.010) | (intervals > 0.035))
+    )
+    if "native_timing" in data:
+        result["timing"] = timing_summary(data)
     for key in ("topic", "child_frame", "model_sha256", "offset_to_com_m"):
         if key in data:
             result[key] = np.asarray(data[key]).tolist()
@@ -38,8 +88,13 @@ def velocity_summary(data):
             invalid_headers=int(sum(~(header > 0))),
         )
         if packets.shape[1] == 9 and np.all(header > 0):
-            result["callback_minus_header_ms_if_synchronized"] = stats(
-                1000 * (packets[:, 5] - header)
+            offset = 1000 * (packets[:, 5] - header)
+            result["callback_minus_header_ms_if_synchronized"] = stats(offset)
+            result["callback_minus_header_deviation_ms"] = stats(
+                offset - np.median(offset)
+            )
+            result["ros_minus_monotonic_step_ms"] = stats(
+                1000 * np.diff(packets[:, 5] - packets[:, 0])
             )
     if "pairing_error" in data:
         return dict(**result, pairing_error=str(data["pairing_error"]))

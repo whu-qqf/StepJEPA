@@ -1,6 +1,7 @@
 """Read-only G1 velocity comparison. No motion client, commands or camera."""
 
 import argparse
+import gc
 import hashlib
 from pathlib import Path
 import time
@@ -10,48 +11,104 @@ import torch
 
 from .g1 import DT, decode_lowstate
 from .sdk2_state import READER, Reader
-from .velocity import VelocityEstimator, features
+from .velocity import WIDTH, VelocityEstimator, features
 
 
-def capture(interface, topic, frame, seconds, reader_binary=READER):
+# Dense numerical rows. The native callback never retains Python LowState messages.
+SAMPLE = np.dtype([("state_s", "<f8"), ("tick", "<i8"), ("features", "<f4", WIDTH)])
+WAIT_S = 10
+
+
+class CaptureBuffer:
+    """One writer per stream. Read the arrays only after the reader has joined."""
+
+    def __init__(self, seconds):
+        if not 0 < seconds <= 120:
+            raise ValueError("Expected a positive capture of at most 120 seconds")
+        # Include startup time and the last spin. Overflow fails instead of dropping samples.
+        capacity_s = seconds + WAIT_S + 2
+        self.samples = np.empty(int(capacity_s / DT) + 1, dtype=SAMPLE)
+        self.odom = np.empty((int(capacity_s * 500), 9))
+        self.states = self.packets = 0
+        self.next_sample = None
+
+    def state(self, stamp, msg):
+        if msg.mode_machine != 5 or msg.mode_pr != 0:
+            raise ValueError("Expected G1 machine 5 in PR mode")
+        if self.next_sample is None:
+            self.next_sample = stamp
+        if stamp < self.next_sample:
+            return
+        if self.states == len(self.samples):
+            raise BufferError("LowState capture buffer full")
+        x = features(decode_lowstate(msg, None), msg.imu_state.accelerometer)
+        self.samples[self.states] = stamp, msg.tick, x
+        self.states += 1
+        self.next_sample += DT
+
+    def odometry(self, received, ros_now, msg, frame):
+        if msg.child_frame_id != frame:
+            raise ValueError(f"Expected {frame}, received {msg.child_frame_id}")
+        if self.packets == len(self.odom):
+            raise BufferError("Odometry capture buffer full")
+        omega = msg.twist.twist.angular
+        velocity = msg.twist.twist.linear
+        header = msg.header.stamp
+        self.odom[self.packets] = (
+            received,
+            header.sec + 1e-9 * header.nanosec,
+            velocity.x,
+            velocity.y,
+            velocity.z,
+            ros_now,
+            omega.x,
+            omega.y,
+            omega.z,
+        )
+        self.packets += 1
+
+    def finish(self, start, end):
+        states = self.samples[: self.states]
+        lo, hi = np.searchsorted(states["state_s"], [start, end])
+        # Retain the preceding packet for causal pairing at the left boundary.
+        return states[lo:hi], self.odom[: self.packets]
+
+
+def capture(interface, topic, frame, seconds, reader_binary=READER, *, timing=None):
     import rclpy
     from nav_msgs.msg import Odometry
     from rclpy.qos import qos_profile_sensor_data
 
-    samples, odometry = [], []
-    next_sample = None
+    buf = CaptureBuffer(seconds)
+    if timing is not None:
+        # Native timestamp, reader callback entry, tick. Store only numeric values.
+        native = np.empty((int((seconds + WAIT_S + 2) * 2000), 3))
+        pauses = np.empty((4096, 3))
+        count = 0
+        gc_start = None
+
+    def mark(phase, info):
+        nonlocal count, gc_start
+        now = time.monotonic()
+        if phase == "start":
+            gc_start = now
+        elif gc_start is not None:
+            if count < len(pauses):
+                pauses[count] = info["generation"], gc_start, now
+            count += 1
+            gc_start = None
 
     def on_state(age, msg):
-        nonlocal next_sample
         stamp = reader.last_ns * 1e-9
-        if msg.mode_machine != 5 or msg.mode_pr != 0:
-            raise ValueError("Expected G1 machine 5 in PR mode")
-        if next_sample is None:
-            next_sample = stamp
-        if stamp >= next_sample:
-            samples.append((stamp, msg))
-            next_sample += DT
+        if timing is not None:
+            if reader.received > len(native):
+                raise BufferError("LowState timing buffer full")
+            native[reader.received - 1] = stamp, time.monotonic(), msg.tick
+        buf.state(stamp, msg)
 
     def on_odom(msg):
-        received = time.monotonic()
-        ros_now = node.get_clock().now().nanoseconds * 1e-9
-        omega = msg.twist.twist.angular
-        if msg.child_frame_id != frame:
-            raise ValueError(f"Expected {frame}, received {msg.child_frame_id}")
-        velocity = msg.twist.twist.linear
-        header = msg.header.stamp
-        odometry.append(
-            (
-                received,
-                header.sec + 1e-9 * header.nanosec,
-                velocity.x,
-                velocity.y,
-                velocity.z,
-                ros_now,
-                omega.x,
-                omega.y,
-                omega.z,
-            )
+        buf.odometry(
+            time.monotonic(), node.get_clock().now().nanoseconds * 1e-9, msg, frame
         )
 
     rclpy.init()
@@ -60,31 +117,54 @@ def capture(interface, topic, frame, seconds, reader_binary=READER):
         node.create_subscription(Odometry, topic, on_odom, qos_profile_sensor_data)
         reader = Reader(interface, on_state, binary=reader_binary)
         with reader:
-            deadline = time.monotonic() + 10
-            while not samples or not odometry:
+            deadline = time.monotonic() + WAIT_S
+            while not buf.states or not buf.packets:
                 reader.check()
                 if time.monotonic() > deadline:
                     raise RuntimeError(
                         "Waiting for SDK2 LowState and odometry timed out"
                     )
                 rclpy.spin_once(node, timeout_sec=0.05)
-            start = time.monotonic()
             print(f"READ ONLY: recording {seconds:g} s", flush=True)
-            while time.monotonic() < start + seconds:
+            if timing is not None:
+                timing["gc_enabled"] = gc.isenabled()
+                gc.callbacks.append(mark)
+            try:
+                start = time.monotonic()
+                end = start + seconds
+                while time.monotonic() < end:
+                    reader.check()
+                    rclpy.spin_once(node, timeout_sec=DT)
                 reader.check()
-                rclpy.spin_once(node, timeout_sec=DT)
-            reader.check()
+            finally:
+                if timing is not None:
+                    gc.callbacks.remove(mark)
+        reader.check()
     finally:
         node.destroy_node()
         rclpy.shutdown()
-    return [
-        (stamp, msg) for stamp, msg in samples if start <= stamp < start + seconds
-    ], odometry
+    if timing is not None:
+        lo, hi = np.searchsorted(native[: reader.received, 0], [start, end])
+        timing.update(
+            capture_window_s=np.array([start, end]),
+            native_timing=native[lo:hi],
+            gc_events=pauses[:count],
+            gc_events_dropped=max(0, count - len(pauses)),
+        )
+    return buf.finish(start, end)
 
 
 def sensor_rows(samples, odometry):
-    if not samples:
+    if not len(samples):
         raise ValueError("No LowState samples")
+    if isinstance(samples, np.ndarray) and samples.dtype == SAMPLE:
+        return dict(
+            state_s=samples["state_s"],
+            tick=samples["tick"],
+            features=samples["features"],
+            odom_packets=odometry,
+        )
+    # Offline callers can still supply legacy (time, LowState) pairs.
     return dict(
         state_s=np.array([stamp for stamp, _ in samples]),
         tick=np.array([msg.tick for _, msg in samples]),
@@ -224,15 +304,18 @@ def main():
     model = Path(__file__).with_name("velocity.pt")
     estimator = VelocityEstimator(model)
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    timing = {}
     samples, odometry = capture(
         args.interface,
         args.odom,
         args.pelvis_frame,
         args.seconds,
         args.reader_dir / READER.name,
+        timing=timing,
     )
     rows = sensor_rows(samples, odometry)
     metadata = dict(
+        **timing,
         topic=args.odom,
         child_frame=args.pelvis_frame,
         model_sha256=hashlib.sha256(model.read_bytes()).hexdigest(),
