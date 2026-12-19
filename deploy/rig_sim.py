@@ -13,6 +13,7 @@ import subprocess
 import mujoco as mj
 import numpy as np
 import torch
+from scipy.spatial.transform import Rotation
 
 from .control import to_sdk
 from .fetch_g1 import DEFAULT_DIR
@@ -30,7 +31,6 @@ from .rig import (
 from .rig_trace import DRIVE, POLICY
 from .sim2sim import Camera, scene
 from .velocity import features
-from .velocity_sim import com_velocity
 
 DRIVER = Path("outputs/rig/stepjepa_sim_drive")
 SERVO = 0.002
@@ -52,6 +52,49 @@ class Case:
     load_kg: float = 0
     push_n: float = 0
     velocity: str = "origin"
+    nominal_pd: bool = False
+    depth_std_m: float = 0
+    odom_std_mps: float = 0
+    gyro_std_rps: float = 0
+    attitude_std_deg: float = 0
+    motor_ms: int = 0
+
+    def __post_init__(self):
+        if self.terrain not in {
+            "flat",
+            "stairs",
+            "down",
+            "stones",
+        } or self.velocity not in {"com", "origin", "gru"}:
+            raise ValueError("Unknown terrain or velocity reference")
+        for v in (
+            self.depth_ms,
+            self.imu_ms,
+            self.odom_ms,
+            self.motor_ms,
+            self.reply_ms,
+            self.jitter_ms,
+        ):
+            if not isinstance(v, int) or v < 0 or v % 2:
+                raise ValueError("Delays must use nonnegative 2 ms increments")
+        if (
+            self.depth_ms % 20
+            or self.reply_ms < self.jitter_ms
+            or self.reply_ms + self.jitter_ms >= 20
+        ):
+            raise ValueError("Use whole depth frames and 0 <= reply lag < 20 ms")
+        if any(
+            not np.isfinite(v) or v < 0
+            for v in (
+                self.depth_std_m,
+                self.odom_std_mps,
+                self.gyro_std_rps,
+                self.attitude_std_deg,
+            )
+        ):
+            raise ValueError("Invalid sensor noise")
+        if self.velocity == "gru" and (self.odom_std_mps or self.odom_ms):
+            raise ValueError("GRU does not consume odometry")
 
 
 def walk(name, speed=0.30, seconds=2.4, **kw):
@@ -118,10 +161,11 @@ def verify_bundle(root=BUNDLE):
 def plant(case, profile_file=None, fixture_rate=False):
     m, d, ids, motors = scene(
         DEFAULT_DIR / "g1.xml",
-        4 if case.terrain == "stairs" else 0,
+        4 if case.terrain in ("stairs", "down") else 0,
         0.10,
         0.38,
         stones=case.terrain == "stones",
+        descending=case.terrain == "down",
     )
     m.opt.timestep = SERVO
     if case.friction is not None:
@@ -149,6 +193,14 @@ def plant(case, profile_file=None, fixture_rate=False):
         )
         for j, row in zip(cfg["joints"].values(), rows):
             j.update(zip(FIELDS, [*row.tolist(), 12, 0.95, 45, 145]))
+    if case.nominal_pd:
+        gains = to_sdk(
+            np.column_stack(
+                (m.actuator_gainprm[motors, 0], -m.actuator_biasprm[motors, 2])
+            )
+        )
+        for key, (kp, kd) in zip(SDK_NAMES, gains):
+            cfg["joints"][key].update(kp=float(kp), kd=float(kd))
     if fixture_rate:
         if not profile_file:
             raise ValueError("Rate comparison needs a source profile")
@@ -216,6 +268,11 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
     m, d, ids, motors, wire, limits = plant(case, profile_file, fixture_rate)
     camera = Camera(m)
     rng = np.random.default_rng(seed)
+    depth_rng, odom_rng, imu_rng = [
+        np.random.default_rng(x) for x in np.random.SeedSequence(seed).spawn(3)
+    ]
+    motor_queue = deque([d.ctrl[motors].copy() for _ in range(case.motor_ms // 2)])
+    lever = m.body("pelvis").ipos.copy()
     policy = Inference(device, 0)
     policy.warmup()
     gru = None
@@ -226,8 +283,6 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
         )
         for i in range(-WARMUP, 0):
             gru.step(features(neutral, [0, 0, 9.81]), i * DT)
-    if case.depth_ms % 20:
-        raise ValueError("Use whole frames for depth delay")
     images = deque(maxlen=1 + case.depth_ms // 20)
     history = deque(maxlen=1 + max(case.depth_ms, case.odom_ms, case.imu_ms) // 2)
     feet = {
@@ -268,11 +323,31 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
             tau = d.qfrc_actuator[m.jnt_dofadr[ids]]
             base = rotation(d.qpos[3:7])
             lin = base.inv().apply(d.qvel[:3])
-            history.append(State(base, d.qvel[3:6].copy(), lin, q, dq))
+            # Sensor perturbations go to the policy only. Native guards still see plant state.
+            sensed_base = base
+            sensed_w = d.qvel[3:6].copy()
+            if case.attitude_std_deg:
+                sensed_base = base * Rotation.from_rotvec(
+                    imu_rng.normal(0, np.deg2rad(case.attitude_std_deg), 3)
+                )
+            if case.gyro_std_rps:
+                sensed_w += imu_rng.normal(0, case.gyro_std_rps, 3)
+            history.append(State(sensed_base, sensed_w, lin, q, dq))
             request = i % STRIDE == 0
             v, w = command(case, i)
             if request:
-                images.append(camera.capture(m, d))
+                depth = camera.capture(m, d)
+                if case.depth_std_m:
+                    depth = np.where(
+                        depth > 0,
+                        np.clip(
+                            depth + depth_rng.normal(0, case.depth_std_m, depth.shape),
+                            0,
+                            2.5,
+                        ),
+                        0,
+                    ).astype(depth.dtype)
+                images.append(depth)
                 lag = case.reply_ms // 2
                 if case.jitter_ms:
                     r = case.jitter_ms // 2
@@ -293,7 +368,12 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
                 odom = history[max(0, len(history) - 1 - case.odom_ms // 2)]
                 state = State(imu.base, imu.angular, odom.linear, q, dq)
                 if case.velocity == "com":
-                    state.linear = com_velocity(m, d, base)
+                    # Convert at the odometry timestamp, including its delayed angular velocity.
+                    state.linear = odom.linear + np.cross(odom.angular, lever)
+                if case.odom_std_mps:
+                    state.linear = state.linear + odom_rng.normal(
+                        0, case.odom_std_mps, 3
+                    )
                 if gru:
                     acc = d.sensor("imu-pelvis-linear-acceleration").data
                     state.linear = gru.step(features(state, acc), i * SERVO)
@@ -315,6 +395,8 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
             if frame["sent_ns"] != i * 2_000_000 or frame["phase"] != 3:
                 raise RuntimeError("Unexpected simulated drive record")
             frames.append(frame)
+            motor_queue.append(frame["target"][WYS_FROM_SDK])
+            applied = motor_queue.popleft()
             loads, pts = contact(m, d, feet)
             samples.append(
                 (
@@ -326,9 +408,10 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
                     d.qvel[3:6].copy(),
                     (v, w),
                     lag * 2,
+                    to_sdk(applied),
                 )
             )
-            d.ctrl[motors] = frame["target"][WYS_FROM_SDK]
+            d.ctrl[motors] = applied
             mj.mj_step(m, d)
         proc.stdin.close()
         code = proc.wait(timeout=10)
@@ -353,6 +436,7 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
                 "angular",
                 "setpoint",
                 "reply_ms",
+                "applied_target_sdk",
             ),
             map(np.asarray, zip(*samples)),
         )

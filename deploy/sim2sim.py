@@ -27,7 +27,7 @@ from .g1 import (
 from .sim_drive import MODES, SimDrive, drive_summary
 
 
-def scene(xml_path, stairs, rise, tread, *, stones=False):
+def scene(xml_path, stairs, rise, tread, *, stones=False, descending=False):
     if not xml_path.is_file():
         raise FileNotFoundError(f"{xml_path} missing. Run python -m deploy.fetch_g1")
     tree = ET.parse(xml_path).getroot()
@@ -39,7 +39,10 @@ def scene(xml_path, stairs, rise, tread, *, stones=False):
     ET.SubElement(visual, "global", offwidth="1440", offheight="440")
     ET.SubElement(visual, "headlight", diffuse=".45 .45 .48", ambient=".45 .45 .48", specular=".2 .2 .2")
     ET.SubElement(world, "light", pos="3 -2 5", dir="-.3 .4 -1", diffuse=".65 .64 .6")
-    ET.SubElement(world, "geom", type="plane", size="0 0 .05", rgba=".67 .72 .77 1")
+    if descending and (stairs < 1 or rise <= 0 or tread <= 0):
+        raise ValueError("Descending terrain requires steps of positive dimensions")
+    floor = -stairs * rise if descending else 0.0
+    ET.SubElement(world, "geom", type="plane", pos=f"0 0 {floor}", size="0 0 .05", rgba=".67 .72 .77 1")
     if stones:
         if stairs:
             raise ValueError("Use stairs or stones separately")
@@ -53,11 +56,15 @@ def scene(xml_path, stairs, rise, tread, *, stones=False):
         height = (i + 1) * rise
         width = 6 if i == stairs - 1 else tread
         x = 1.2 + i * tread + width / 2
+        if descending:
+            height = (stairs - i) * rise
+            width = 6 if i == 0 else tread
+            x = 1.2 + i * tread - width / 2
         ET.SubElement(
             world,
             "geom",
             type="box",
-            pos=f"{x} 0 {height / 2}",
+            pos=f"{x} 0 {floor + height / 2}",
             size=f"{width / 2} 1.5 {height / 2}",
             rgba=".40 .48 .57 1",
         )

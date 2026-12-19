@@ -46,3 +46,22 @@ python -m deploy.rig_index "$out"
 - 全量回归 57 项，含子测试共 7 处失败。4 处低速行走距离不足，3 处 GRU 速度误差超阈值。可选 SDK2 DDS 回环未编译，跳过 1 项。旧参考轨迹已按新权重重新生成，行为门槛保留。
 
 下一轮应使用现场相同的权重摘要、实际 profile、控制 trace 和带时间戳的 ROS 里程计核对。优先比较腰部和双踝的策略原始目标、限幅目标、实际发送目标及反馈，按第一次锁零对齐前后时间线。不要把离线夹具参数用于实机。
+
+## 第二阶段，零速与正常行走扰动测试
+
+从仓库根目录运行。默认 standard 关注站立、0.30 m/s 行走与停止、再起步、原地转向、转弯、上楼、下楼和踏石，包含 93 条记录。idle 是 26 条零速诊断。每轮输出路径需为空且尚未创建。
+
+```bash
+out=outputs/offline_checks
+python -m deploy.rig_stress --profile outputs/draft.json --output "$out" --jobs 6
+python -m deploy.rig_stress --profile outputs/draft.json --output "$out/idle" --suite idle --jobs 6
+for batch in "$out" "$out/idle"; do
+  python -m deploy.rig_report --video "$batch"/*/*/trace.npz
+  python -m deploy.rig_index "$batch"
+done
+```
+
+- draft 完整保留本地旧草案和骨盆原点速度。aligned 在虚拟内存中使用标称 PD、测试夹具的目标角变化率和按里程计时间戳换算的骨盆质心速度，保留旧草案的所有保护。fixture 使用仿真测试夹具和骨盆质心速度。aligned 仍含目标变化率限制，与 Isaac Lab 隐式驱动存在差异。以上均不导出设备配置。
+- 合成压力条件包括深度延迟 40 ms 与 2 cm 噪声、里程计延迟 40 ms 与每轴 0.04 m/s 噪声、IMU 延迟 10 ms 与每轴 0.03 rad/s 角速度及 0.3° 小角度噪声、回复延迟 8 ± 4 ms、额外 6 ms 电机目标延迟、接触滑动摩擦系数 0.55、躯干增重 1 kg。噪声标准差来自测试假设，没有用实机标定。电机用纯延迟近似，未模拟完整电气响应。驱动保护使用原始仿真反馈，扰动加入策略观测。混合组使用种子 72、73、74。
+- 零速 6 秒，跳过前 2 秒后计算 idle.csv。joint_rms 为两腿和腰部 15 个关节的速度均方根，pelvis_rms 为骨盆原点水平速度模长均方根。两者均用仿真物理状态计算。mix_no_odom 保留理想里程计输入，关闭该通道的噪声和延迟。
+- 下楼场景从高平台出发，1.2 m 后开始下降，共四阶，阶高 0.10 m、踏深 0.38 m。踏石下有兜底地面。必须结合终止原因、速度锁零、足底接触和末端位置判断地形通过。

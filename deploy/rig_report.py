@@ -188,10 +188,11 @@ def render(folder, x, d, config, result):
     terrain = case["terrain"]
     m, data, *_ = scene(
         DEFAULT_DIR / "g1.xml",
-        4 if terrain == "stairs" else 0,
+        4 if terrain in ("stairs", "down") else 0,
         0.10,
         0.38,
         stones=terrain == "stones",
+        descending=terrain == "down",
     )
     m.vis.global_.offheight = 540
     cam = mj.MjvCamera()
