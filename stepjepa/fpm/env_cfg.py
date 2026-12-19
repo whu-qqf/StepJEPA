@@ -360,6 +360,34 @@ class FpmEnvCfg_PLAY(FpmEnvCfg):
 
 
 @configclass
+class FpmEnvCfg_TRAIN(FpmEnvCfg):
+    """Training configuration with the base sim-to-real randomization enabled."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 32
+        self.episode_length_s = 40.0
+        self.scene.terrain.max_init_terrain_level = None
+        # Keep teacher labels and foothold queries clean. Student-side state
+        # noise is applied separately by ElevPolicyEnv after reconstruction.
+        self.observations.policy.enable_corruption = False
+        self.events.gravity_assist = None
+        self.curriculum.gravity_offset_level = None
+        self.events.actuator_pd_gains.params["stiffness_distribution_params"] = (0.90, 1.10)
+        self.events.actuator_pd_gains.params["damping_distribution_params"] = (0.90, 1.10)
+        self.events.push_robot.interval_range_s = (6.0, 8.0)
+        self.events.push_robot.params["velocity_range"] = {
+            "x": (-0.25, 0.25), "y": (-0.25, 0.25), "z": (-0.1, 0.1),
+            "roll": (-0.2, 0.2), "pitch": (-0.2, 0.2), "yaw": (-0.3, 0.3),
+        }
+        self.rewards.action_rate_l2.weight = -0.02
+        self.commands.base_velocity.resampling_time_range = (1e9, 1e9)
+        self.commands.base_velocity.heading_command = False
+        self.commands.base_velocity.rel_heading_envs = 0.0
+        self.commands.base_velocity.heading_control_stiffness = 0.0
+
+
+@configclass
 class FpmLocomotionValidationEnvCfg(FpmEnvCfg_PLAY):
     episode_length: float = 10.0
 

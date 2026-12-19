@@ -5,6 +5,7 @@ import json
 import math
 import subprocess
 import sys
+import traceback
 from copy import deepcopy
 from pathlib import Path
 
@@ -19,10 +20,20 @@ parser.add_argument("--mode", choices=("elev_support", "elev_only", "depth8_only
 parser.add_argument("--num-envs", type=int, default=1024)
 parser.add_argument("--stage1-iterations", type=int, default=2000)
 parser.add_argument("--stage2-iterations", type=int, default=1500, help="Total number of PPO updates")
+parser.add_argument("--stage2-restart-after", type=int, default=500,
+                    help="Restart the simulator/PPO process at this Stage 2 update")
+parser.add_argument("--actor-state-noise", action="store_true",
+                    help="Apply bounded observation noise only to the student's 99D state")
+parser.add_argument("--action-delay-steps", type=int, default=0,
+                    help="Randomize execution delay uniformly from zero through this many control steps")
+parser.add_argument("--camera-jitter", action="store_true",
+                    help="Reserved; currently rejected until camera calibration ranges are specified")
 checkpoints = parser.add_mutually_exclusive_group()
 checkpoints.add_argument("--stage1-checkpoint", type=Path, help="Start PPO from a trained Stage 1 policy")
-checkpoints.add_argument("--stage2-resume", type=Path, help="Continue PPO from its first 500 updates")
-parser.add_argument("--phase", choices=("distill", "ppo", "resume", "alignment"), help=argparse.SUPPRESS)
+checkpoints.add_argument("--stage2-resume", type=Path, help="Continue PPO from --stage2-restart-after")
+checkpoints.add_argument("--warm-start-stage2", type=Path,
+                         help="Warm-start Stage 2 PPO from an existing Stage 2 checkpoint")
+parser.add_argument("--phase", choices=("distill", "ppo", "resume", "warm_start", "alignment"), help=argparse.SUPPRESS)
 parser.add_argument("--stage1-batch-size", type=int, default=512)
 parser.add_argument("--stage2-bc-weight", type=float, default=2.0)
 parser.add_argument("--stage2-entropy-coef", type=float, default=.001)
@@ -42,11 +53,13 @@ if args.mode != "depth8_only" and (args.reconstructor is None or not args.recons
     parser.error(f"Missing frozen BEV-SRU checkpoint: {args.reconstructor}")
 if not args.teacher.is_file():
     parser.error(f"Missing frozen WYS teacher checkpoint: {args.teacher}")
-for checkpoint in (args.stage1_checkpoint, args.stage2_resume):
+for checkpoint in (args.stage1_checkpoint, args.stage2_resume, args.warm_start_stage2):
     if checkpoint is not None and not checkpoint.is_file():
         parser.error(f"Missing student checkpoint: {checkpoint}")
 if args.stage1_iterations < 0 or args.stage2_iterations < 0:
     parser.error("Training iteration counts must be nonnegative")
+if args.stage2_restart_after < 0 or args.action_delay_steps < 0:
+    parser.error("Restart boundary and action delay must be nonnegative")
 if not (0 <= args.risk_release < args.risk_enter):
     parser.error("Require 0 <= risk-release < risk-enter")
 if args.stage1_batch_size <= 0 or args.stage2_action_std <= 0:
@@ -56,16 +69,23 @@ if args.stage2_action_std_max < args.stage2_action_std:
 
 stage1_iterations = 5 if args.smoke else args.stage1_iterations
 stage2_iterations = 5 if args.smoke else args.stage2_iterations
-ppo_boundary = 2 if args.smoke else 500
+ppo_boundary = min(2, stage2_iterations - 1) if args.smoke else args.stage2_restart_after
+if args.camera_jitter:
+    parser.error("Camera jitter is unsupported until calibrated ranges are specified")
 
 if args.phase is None:
     if args.stage2_resume is not None and stage2_iterations <= ppo_boundary:
         parser.error("--stage2-iterations must exceed the PPO resume iteration")
+    if args.stage2_resume is None and args.warm_start_stage2 is None and stage2_iterations > 0:
+        if ppo_boundary <= 0:
+            parser.error("--stage2-restart-after must be positive when Stage 2 is split")
     args.output.mkdir(parents=True, exist_ok=False)
     if args.alignment_only:
         phases = ["alignment"]
     elif args.stage2_resume is not None:
         phases = ["resume"]
+    elif args.warm_start_stage2 is not None:
+        phases = ["warm_start"]
     else:
         phases = ["ppo"] if args.stage1_checkpoint else ["distill", "ppo"]
         if stage2_iterations > ppo_boundary:
@@ -98,7 +118,7 @@ from fpm.teacher_takeover import TeacherTakeover
 from fpm.terrains import TRAINING_TERRAINS_CFG
 
 
-TASK = "FPM-G1-Play-v0"
+TASK = "FPM-G1-Train-v0"
 ROLLOUT_STEPS = 24
 GAMMA = .99
 LAMBDA = .95
@@ -197,6 +217,7 @@ def main():
     command.ranges.lin_vel_x = (0.0, 1.0)
     command.ranges.lin_vel_y = (-0.2, 0.2)
     command.ranges.ang_vel_z = (-1.0, 1.0)
+    cfg.observations.policy.enable_corruption = False
     terrain = deepcopy(TRAINING_TERRAINS_CFG)
     terrain.seed = seed
     cfg.scene.terrain.terrain_generator = terrain
@@ -208,6 +229,8 @@ def main():
     stop_iteration = min(ppo_boundary, stage2_iterations) if args.phase == "ppo" else stage2_iterations
     if args.phase == "resume":
         input_checkpoint = args.stage2_resume or args.output / f"stage2_{ppo_boundary}.pt"
+    elif args.phase == "warm_start":
+        input_checkpoint = args.warm_start_stage2
     elif args.phase == "ppo":
         input_checkpoint = args.stage1_checkpoint or args.output / "stage1_final.pt"
     else:
@@ -224,8 +247,37 @@ def main():
         "stage1_iterations": stage1_iterations if args.phase == "distill" else 0,
         "stage1_checkpoint": str(args.stage1_checkpoint.resolve()) if args.stage1_checkpoint else None,
         "stage2_resume": str(args.stage2_resume.resolve()) if args.stage2_resume else None,
+        "warm_start_stage2": str(args.warm_start_stage2.resolve()) if args.warm_start_stage2 else None,
         "stage2_iterations": 0 if args.alignment_only else stage2_iterations,
         "stage2_restart_after": ppo_boundary if not args.alignment_only and stage2_iterations > ppo_boundary else None,
+        "teacher_corruption": bool(cfg.observations.policy.enable_corruption),
+        "foothold_scan_randomization": {
+            "noise": False, "xy_drift_m": [0.0, 0.0], "z_drift_m": [0.0, 0.0],
+        },
+        "student_domain_randomization": {
+            "actor_state_noise": args.actor_state_noise,
+            "ranges": {
+                "lin_vel": [-0.10, 0.10], "ang_vel": [-0.05, 0.05],
+                "projected_gravity": [-0.03, 0.03], "joint_pos": [-0.01, 0.01],
+                "joint_vel": [-0.20, 0.20],
+            } if args.actor_state_noise else None,
+            "action_delay_steps": args.action_delay_steps,
+            "camera_jitter": args.camera_jitter,
+            "closed_loop_state_clean": True,
+        },
+        "physical_domain_randomization": {
+            "material_friction": cfg.events.physics_material is not None,
+            "mass_scale": [0.8, 1.2], "com_offset_m": [-0.05, 0.05],
+            "joint_default_offset_rad": [-0.01, 0.01], "joint_friction": [-0.05, 0.05],
+            "pelvis_constant_force_n": [-7.0, 7.0],
+            "actuator_pd_gain_scale": [0.90, 1.10],
+            "push_interval_s": [6.0, 8.0],
+            "push_velocity": {
+                "x": [-0.25, 0.25], "y": [-0.25, 0.25], "z": [-0.1, 0.1],
+                "roll": [-0.2, 0.2], "pitch": [-0.2, 0.2], "yaw": [-0.3, 0.3],
+            },
+            "gravity_assist": False, "gravity_offset_curriculum": False,
+        },
         "rollout_steps_per_env": ROLLOUT_STEPS,
         "seed": seed,
         "terrain_names": terrain_names,
@@ -253,6 +305,9 @@ def main():
         TASK, cfg, agent, str(args.teacher), args.device,
         bev_checkpoint=str(args.reconstructor) if args.mode != "depth8_only" else None,
         closed_loop_mode=args.mode,
+        actor_state_noise=args.actor_state_noise,
+        action_delay_steps=args.action_delay_steps,
+        camera_jitter=args.camera_jitter,
     )
     try:
         obs = env.get_observations()
@@ -262,14 +317,16 @@ def main():
                                      env.num_actions, action_std=args.stage2_action_std).to(env.device)
         if input_checkpoint is not None:
             saved = torch.load(input_checkpoint, map_location="cpu", weights_only=True)
-            expected_stage = 2 if args.phase == "resume" else 1
+            expected_stage = 2 if args.phase in ("resume", "warm_start") else 1
+            saved_stage = saved.get("stage")
+            stage_ok = saved_stage == expected_stage or (args.phase == "warm_start" and saved_stage is None)
             if (saved["mode"] != args.mode or saved["critic_dim"] != obs["critic"].shape[-1]
-                    or saved.get("stage", expected_stage) != expected_stage):
+                    or not stage_ok):
                 raise ValueError(f"Incompatible Stage {expected_stage} checkpoint: {input_checkpoint}")
             if args.phase == "resume" and saved["iteration"] != start_iteration:
                 raise ValueError(f"Expected a Stage 2 checkpoint at iteration {start_iteration}: {input_checkpoint}")
             policy.load_state_dict(saved["model"], strict=True)
-            if args.phase == "ppo":
+            if args.phase in ("ppo", "warm_start"):
                 with torch.no_grad():
                     policy.log_std.fill_(math.log(args.stage2_action_std))
             print(f"Loaded {input_checkpoint} with action_std={policy.log_std.exp().mean().item():.9f}",
@@ -305,6 +362,8 @@ def main():
             if not diagnostics_path.exists():
                 torch.save(env.alignment_debug, diagnostics_path)
             print("[ONLINE ALIGNMENT CHECK]", diagnostics, flush=True)
+            if not all(math.isfinite(float(value)) for value in diagnostics.values()):
+                raise RuntimeError(f"Non-finite online alignment diagnostics: {diagnostics}")
             if not (3.0 <= diagnostics["coarse_mae_cm"] <= 10.0):
                 raise RuntimeError(f"BEV coarse-map MAE outside the expected 3–10 cm range: {diagnostics}")
             if not (3.0 <= diagnostics["prediction_mae_cm"] <= 5.0):
@@ -380,6 +439,14 @@ def main():
             return data
 
         log_stream = (args.output / "training.jsonl").open("a")
+        if args.phase in ("ppo", "resume", "warm_start"):
+            print(
+                "[SCHEDULE] phase=%s stage1_iterations=%d stage2_total=%d "
+                "restart_after=%d actor_state_noise=%s action_delay_steps=%d camera_jitter=%s" % (
+                    args.phase, iterations_stage1, stage2_iterations, ppo_boundary,
+                    args.actor_state_noise, args.action_delay_steps, args.camera_jitter,
+                ), flush=True,
+            )
         for iteration in range(1, iterations_stage1 + 1):
             data = rollout(stage=1)
             flat_student = data["student"].flatten(0, 1)
@@ -397,6 +464,12 @@ def main():
                    "value_loss": value_loss, "mean_reward": data["mean_reward"],
                    "takeover_fraction": data["takeover_fraction"],
                    "action_std": policy.log_std.exp().mean().item()}
+            if not all(math.isfinite(float(value)) for value in row.values()):
+                raise RuntimeError(f"Non-finite Stage 1 metrics: {row}")
+            if args.smoke and not torch.isfinite(
+                torch.cat((flat_student.flatten(), flat_critic.flatten(), flat_teacher.flatten()))
+            ).all():
+                raise RuntimeError("Smoke check found non-finite Stage 1 observations or teacher targets")
             log_stream.write(json.dumps(row) + "\n")
             log_stream.flush()
             if iteration == 1 or iteration % 10 == 0 or iteration == iterations_stage1:
@@ -418,19 +491,27 @@ def main():
             row = {"stage": 2, "iteration": iteration, **metrics,
                    "mean_reward": data["mean_reward"], "mean_ep_len": mean_len,
                    "action_std": policy.log_std.exp().mean().item()}
+            if not all(math.isfinite(float(value)) for value in row.values()):
+                raise RuntimeError(f"Non-finite Stage 2 metrics: {row}")
+            if args.smoke and not torch.isfinite(flat("student")).all():
+                raise RuntimeError("Smoke check found non-finite Stage 2 actor observations")
             log_stream.write(json.dumps(row) + "\n")
             log_stream.flush()
+            if iteration % 500 == 0 or iteration == stop_iteration:
+                name = "stage2_final.pt" if iteration == stage2_iterations else f"stage2_{iteration}.pt"
+                save_checkpoint(policy, obs, stage=2, iteration=iteration, name=name)
+                print(f"[CHECKPOINT] saved {name}", flush=True)
             if iteration == start_iteration + 1 or iteration % 10 == 0 or iteration == stop_iteration:
                 print(row, flush=True)
 
         log_stream.close()
-        name = "stage2_final.pt" if stop_iteration == stage2_iterations else f"stage2_{stop_iteration}.pt"
-        save_checkpoint(policy, obs, stage=2, iteration=stop_iteration, name=name)
     finally:
         env.close()
 
 
 def save_checkpoint(policy, obs, *, stage, iteration, name):
+    if any(not torch.isfinite(parameter).all() for parameter in policy.state_dict().values()):
+        raise RuntimeError(f"Refusing to save a checkpoint with non-finite parameters at iteration {iteration}")
     path = args.output / name
     temporary = path.with_suffix(".tmp")
     torch.save({"model": policy.state_dict(), "stage": stage, "iteration": iteration,
@@ -440,5 +521,8 @@ def save_checkpoint(policy, obs, *, stage, iteration, name):
 
 try:
     main()
+except BaseException:
+    traceback.print_exc()
+    raise
 finally:
     simulation_app.close()

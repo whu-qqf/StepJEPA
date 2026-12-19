@@ -60,8 +60,10 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
 
     student = torch.load(args.student, map_location="cpu", weights_only=True)
-    if student.get("mode") != "elev_support" or student.get("iteration") != 1500:
-        raise ValueError("Expected the evaluated elev_support Stage 2 iteration 1500 checkpoint")
+    stage = student.get("stage")
+    iteration = student.get("iteration")
+    if student.get("mode") != "elev_support" or stage != 2 or not isinstance(iteration, int) or iteration < 1:
+        raise ValueError("Expected an elev_support Stage 2 checkpoint with a positive iteration")
     if student.get("critic_dim") != 894:
         raise ValueError(f"Unexpected critic observation size: {student.get('critic_dim')}")
     actor = Actor().eval()
@@ -100,7 +102,7 @@ def main():
     fpm = torch.jit.load(str(args.foothold_model), map_location="cpu").eval()
     torch.jit.save(fpm, str(fpm_path))
 
-    original_student = args.output / "student_stage2_1500.pt"
+    original_student = args.output / f"student_stage{stage}_{iteration}.pt"
     original_reconstructor = args.output / "bev_sru_checkpoint.pt"
     if args.student.resolve() != original_student.resolve():
         shutil.copy2(args.student, original_student)
@@ -111,8 +113,8 @@ def main():
         files.append(cuda_bev_path)
     manifest = {
         "method": "StepJEPA elev_support",
-        "student_stage": 2,
-        "student_iteration": 1500,
+        "student_stage": stage,
+        "student_iteration": iteration,
         "student_observation_dim": 299,
         "action_dim": 29,
         "critic_observation_dim": 894,
@@ -126,7 +128,7 @@ def main():
         "reconstruction_bounds_m": [-1.5, 0.5],
         "weights": {path.name: {"bytes": path.stat().st_size, "sha256": sha256(path)} for path in files},
         "sources": {
-            "student": "evaluated elev_support Stage 2 checkpoint, iteration 1500",
+            "student": f"elev_support Stage 2 checkpoint, iteration {iteration}",
             "reconstructor": "frozen warp-JEPA BEV-SRU checkpoint used by the student",
             "foothold_model": "paired WYS foot predictor TorchScript checkpoint",
             "bev_source": "BEV-SRU inference implementation bundled with StepJEPA",

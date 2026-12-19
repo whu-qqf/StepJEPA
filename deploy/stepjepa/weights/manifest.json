@@ -1,7 +1,7 @@
 {
   "method": "StepJEPA elev_support",
   "student_stage": 2,
-  "student_iteration": 1500,
+  "student_iteration": 3000,
   "student_observation_dim": 299,
   "action_dim": 29,
   "critic_observation_dim": 894,
@@ -26,19 +26,19 @@
   "weights": {
     "actor.ts": {
       "bytes": 1290635,
-      "sha256": "abe5d85eb25876d03eaf58d482f915c0f3399fd4c248928df23888640fdb051b"
+      "sha256": "bba3aa16cb8106d3f61225c50c8cde6197a428fb00b8e8f1a33dba25ea858f0f"
     },
     "bev_sru.ts": {
       "bytes": 930553,
-      "sha256": "cad9877e6678cf28f29312e15050fdc454a9cc53c92a6ec755fcd33e8aa6e0b5"
+      "sha256": "9ac00732b4b5376375ce9e53998aa3ee2de85f11eedb388c615502f53bb06e12"
     },
     "foothold_predictor.ts": {
       "bytes": 121908,
       "sha256": "e80ce5b02478b938e4c57241276ab11e6df717a8ad4182cac15faf0732add3e1"
     },
-    "student_stage2_1500.pt": {
-      "bytes": 11350911,
-      "sha256": "4fd9b39874a46142e8e56c7f9c17fe6cab73c538d2b63183a950c177b5d63cb4"
+    "student_stage2_3000.pt": {
+      "bytes": 3783267,
+      "sha256": "f12df654859e5f116b14b8f90d98eb3e9c11a8825ccf52faff1d8e58cdb8908d"
     },
     "bev_sru_checkpoint.pt": {
       "bytes": 1435915,
@@ -46,11 +46,11 @@
     },
     "bev_sru_cuda.ts": {
       "bytes": 930884,
-      "sha256": "2e0304cdea51969bc6a3ae3aa90d4448edec66e680420c603e70d4fb5c95b26b"
+      "sha256": "878579d65aed2cf4a2803676d7f33c81b65dee9942dce0fcc2c5bc82e9c83d94"
     }
   },
   "sources": {
-    "student": "evaluated elev_support Stage 2 checkpoint, iteration 1500",
+    "student": "elev_support Stage 2 checkpoint, iteration 3000",
     "reconstructor": "frozen warp-JEPA BEV-SRU checkpoint used by the student",
     "foothold_model": "paired WYS foot predictor TorchScript checkpoint",
     "bev_source": "BEV-SRU inference implementation bundled with StepJEPA"
