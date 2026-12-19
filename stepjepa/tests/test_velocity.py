@@ -1,12 +1,15 @@
 """Offline checks of the G1 LowState-only velocity estimator."""
 
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
 import torch
 
 from deploy.g1 import DT, Q0, State, rotation
+from deploy.compare_velocity import compare
+from deploy.control import to_sdk
 from deploy.stand import DEFAULT
 from deploy.velocity import VelocityEstimator, features
 
@@ -28,6 +31,25 @@ class VelocityTests(unittest.TestCase):
         for bad in (None, [0, 0], [0, 0, np.nan]):
             with self.assertRaises(ValueError):
                 features(self.state, bad)
+
+    def test_readonly_pairing(self):
+        imu = SimpleNamespace(gyroscope=np.zeros(3), accelerometer=[0, 0, 9.81],
+                              quaternion=[1, 0, 0, 0])
+        msg = SimpleNamespace(tick=1, mode_pr=0, imu_state=imu,
+                              motor_state=[SimpleNamespace(q=angle, dq=0.) for angle in to_sdk(Q0)])
+        samples = [(1 + index * DT, msg) for index in range(105)]
+        odometry = [(stamp - .012, 1000 + stamp, index, 0, 0)
+                    for index, (stamp, _) in enumerate(samples)]
+        data = compare(samples, odometry, self.est)
+        np.testing.assert_array_equal(data["odom"][:, 0], np.arange(len(samples)))
+        np.testing.assert_allclose(data["state_s"] - data["odom_s"], .012)
+        np.testing.assert_allclose(data["features"][0], self.x)
+        self.assertLess(np.linalg.norm(data["gru_com"][-1]), .035)
+        for invalid in (odometry[1:], odometry[:-5], odometry[::-1]):
+            with self.assertRaises(ValueError):
+                compare(samples, invalid, self.est)
+        with self.assertRaisesRegex(ValueError, "intervals"):
+            compare(samples[:50] + samples[51:], odometry, self.est)
 
     def test_causal_stream_matches_training(self):
         x = np.random.default_rng(42).normal(0, 0.02, (32, 67)).astype(np.float32) + self.x

@@ -69,6 +69,29 @@ class SharedSensorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.send(1, 1.0)
 
+    def test_camera_timestamp_lead_tolerance(self):
+        self.send(1, 1.0)
+        self.writer.write_camera(1.003, "depth", depth=np.ones((36, 64)))
+        self.samples.aligned(1.0, True, None)
+
+    def test_torso_imu_priority_and_staleness(self):
+        from deploy.stand import torso_imu
+
+        self.writer.write_camera(1.0, "depth", depth=np.ones((36, 64)))
+        self.send(1, 1.0)
+        self.writer.write_torso_imu(
+            recv=1.0, quat=[1, 0, 0, 0], gyro=[0.1, 0.2, 0.3]
+        )
+        _, state, _, _ = self.samples.aligned(1.0, True, None)
+        omega, gravity = torso_imu(state)
+        np.testing.assert_allclose(omega, [0.1, 0.2, 0.3])
+        np.testing.assert_allclose(gravity, [0, 0, -1])
+
+        self.send(2, 1.03)
+        self.writer.write_torso_imu(recv=0.9, quat=[1, 0, 0, 0], gyro=[0, 0, 0])
+        with self.assertRaisesRegex(NotReady, "torso IMU"):
+            self.samples.aligned(1.03, True, None)
+
     def test_fatal_error_is_latched(self):
         self.writer.write_robot_error(2, 5, "bad tick")
         self.send(42, 1.0)
@@ -77,6 +100,6 @@ class SharedSensorTests(unittest.TestCase):
     def test_stale_odometry(self):
         self.send(42, 1.0)
         self.writer.write_camera(1.0, "depth", depth=np.ones((36, 64)))
-        self.writer.write_odom(recv=0.9, host_mono=1.0, child_frame="pelvis", linear=np.zeros(3))
+        self.writer.write_odom(recv=0.9, host_mono=0.9, child_frame="pelvis", linear=np.zeros(3))
         with self.assertRaisesRegex(NotReady, "stale pelvis"):
             self.samples.aligned(1.0, False, "pelvis")

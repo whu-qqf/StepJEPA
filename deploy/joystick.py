@@ -9,6 +9,10 @@ import time
 TOPIC = "/wirelesscontroller"
 DEADBAND = 0.10
 MAX_AGE = 0.20
+MAX_FORWARD_SPEED = 0.30
+MAX_LATERAL_SPEED = 0.20
+MAX_LINEAR_SPEED = 0.30
+MAX_YAW_RATE = 1.0
 
 
 def _axis(value):
@@ -26,8 +30,17 @@ class Sticks:
     rx: float
 
     def command(self):
-        # StepJEPA's forward-biased evaluation ranges, in the pelvis frame.
-        return max(0.0, _axis(self.ly)), 0.2 * _axis(-self.lx), _axis(-self.rx)
+        # Clamp the planar command vector, including combined forward + lateral
+        # input, to the teleoperation speed limit.
+        vx = MAX_FORWARD_SPEED * max(0.0, _axis(self.ly))
+        vy = MAX_LATERAL_SPEED * _axis(-self.lx)
+        speed = math.hypot(vx, vy)
+        if speed > MAX_LINEAR_SPEED:
+            scale = MAX_LINEAR_SPEED / speed
+            vx *= scale
+            vy *= scale
+        wz = MAX_YAW_RATE * _axis(-self.rx)
+        return vx, vy, wz
 
     def describe(self):
         vx, vy, wz = self.command()

@@ -9,7 +9,9 @@
 #include <mutex>
 #include <thread>
 #include <net/if.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -40,7 +42,7 @@ int lock_host() {
 }
 
 int main(int argc, char** argv) try {
-    if (argc != 4 || std::string(argv[1]) != "--supported-rig" ||
+    if ((argc != 4 && argc != 5) || std::string(argv[1]) != "--supported-rig" ||
         !if_nametoindex(argv[2]) || std::string(argv[2]) == "lo") {
         std::cerr << "Requires the supported-rig supervisor, interface and private socket\n";
         return 2;
@@ -53,6 +55,20 @@ int main(int argc, char** argv) try {
     sj::require(fd >= 3 && !getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) &&
                 type == SOCK_SEQPACKET, "bad policy socket");
     const auto profile = sj::Profile::parse(receive(fd, 0).value());
+    sj::DriveSample* trace = nullptr;
+    size_t trace_index = 0;
+    constexpr size_t capacity = 15000;
+    if (argc == 5) {
+        const int trace_fd = std::stoi(argv[4]);
+        const size_t bytes = capacity * sizeof(sj::DriveSample);
+        struct stat info{};
+        sj::require(trace_fd >= 3 && !fstat(trace_fd, &info) && S_ISREG(info.st_mode) &&
+                    info.st_size == off_t(bytes), "bad telemetry buffer");
+        void* memory = mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
+                            MAP_SHARED | MAP_POPULATE, trace_fd, 0);
+        sj::require(memory != MAP_FAILED, "cannot map telemetry buffer");
+        trace = static_cast<sj::DriveSample*>(memory);
+    }
     const int session = lock_host();
     using namespace unitree::robot;
     ChannelFactory::Instance()->Init(0, argv[2]);
@@ -68,7 +84,8 @@ int main(int argc, char** argv) try {
         try {
             fn(sj::clock_ns());
         } catch (const std::exception& e) {
-            if (std::string(e.what()) == "end of supported trial") {
+            if (std::string(e.what()) == "end of supported trial" ||
+                std::string(e.what()) == "stop or unsupported button") {
                 stop = 1;
             } else {
                 failed = true;
@@ -124,9 +141,17 @@ int main(int argc, char** argv) try {
                 next_request = next_request ? next_request + 20*sj::ms : now + 20*sj::ms;
                 if (next_request <= now) next_request = now + 20*sj::ms;
             }
-            if (auto cmd = drive.tick(now)) {
-                sj::require(!stop && sj::clock_ns() - now < 2*sj::ms, "late publication");
+            auto* sample = trace && drive.phase() != sj::Drive::WAIT ? &trace[trace_index] : nullptr;
+            if (sample) sample->sent_ns = 0;
+            if (auto cmd = drive.tick(now, sample)) {
+                // A short scheduling delay is preferable to dropping control.
+                // Freshness of feedback, mode and policy remains enforced.
+                sj::require(!stop && sj::clock_ns() - now < 8*sj::ms, "late publication");
                 sj::require(commands.Write(*cmd), "SDK2 write failed");
+                if (sample) {
+                    sample->sent_ns = sj::clock_ns();
+                    trace_index = (trace_index + 1) % capacity;
+                }
             }
         });
         next += 2ms;
@@ -134,11 +159,19 @@ int main(int argc, char** argv) try {
         std::this_thread::sleep_until(next);
     }
     monitor.join();
+    if (failed) {
+        // A fatal state callback can still be unwinding inside the SDK2
+        // subscriber thread. Let process exit close the DDS resources instead
+        // of racing CloseChannel against that callback.
+        close(session);
+        std::cerr.flush();
+        _exit(3);
+    }
     buttons.CloseChannel();
     states.CloseChannel();
     commands.CloseChannel();
     close(session);
-    return failed ? 3 : 0;
+    return 0;
 } catch (const std::exception& e) {
     std::cerr << "Motion unavailable: " << e.what() << '\n';
     return 4;

@@ -16,7 +16,13 @@ from .g1 import DT, Head, Inference, decode_lowstate, rotation
 from .monitor import LiveView, LiveViewProcess
 from .joystick import TOPIC, Receiver
 from .sdk2_state import READER, Reader
-from .shared_sensors import SharedSamples, SharedSensorsReader, SharedSticks, start_sensor_bridge
+from .shared_sensors import (
+    CLOCK_LEAD_TOLERANCE,
+    SharedSamples,
+    SharedSensorsReader,
+    SharedSticks,
+    start_sensor_bridge,
+)
 from .velocity import VelocityEstimator, features
 from .vision import read_depth, rectify_grid, stamp
 
@@ -55,12 +61,13 @@ class Samples:
             pose_time, pose = min(self.joints, key=lambda pair: abs(pair[0] - shot))
             odom = self.odometry[-1] if self.odometry else None
         if not (
-            -0.002 <= now - shot <= 0.080
-            and -0.002 <= now - tick <= 0.020
-            and abs(pose_time - shot) <= 0.012
+            -CLOCK_LEAD_TOLERANCE <= now - shot <= 0.080
+            and -CLOCK_LEAD_TOLERANCE <= now - tick <= 0.020
+            and abs(pose_time - shot) <= CLOCK_LEAD_TOLERANCE
         ):
             raise NotReady(
-                f"Check clock sync and stream age (depth {(now - shot) * 1000:.0f}, joints {(now - tick) * 1000:.0f} ms)"
+                f"Check clock sync and stream age (depth {(now - shot) * 1000:.0f}, "
+                f"joints {(now - tick) * 1000:.0f}, pose {(pose_time - shot) * 1000:.0f} ms)"
             )
         depth = read_depth(image, info, maps)
         if estimator is not None:
@@ -77,7 +84,7 @@ class Samples:
         if stationary:
             velocity = np.zeros(3)
         else:
-            if odom is None or not -0.002 <= now - odom[0] <= 0.060:
+            if odom is None or not -CLOCK_LEAD_TOLERANCE <= now - odom[0] <= 0.060:
                 raise NotReady("Missing or stale pelvis odometry")
             if odom[1].child_frame_id != pelvis_frame:
                 raise ValueError("Odometry twist must be expressed at the pelvis in pelvis axes")
@@ -128,7 +135,12 @@ def stream(args, node, samples, policy, view, executor, remote=None, sdk2=None, 
                     sticks = remote.read()
                 except ValueError as exc:
                     raise NotReady(str(exc)) from exc
-            ros_time = node.get_clock().now().nanoseconds * 1e-9 if node is not None else time.time()
+            if isinstance(samples, SharedSamples):
+                ros_time = time.monotonic()
+            elif node is not None:
+                ros_time = node.get_clock().now().nanoseconds * 1e-9
+            else:
+                ros_time = time.time()
             depth, state, exposure, age = samples.aligned(
                 ros_time, args.stationary, args.pelvis_frame, estimator
             )

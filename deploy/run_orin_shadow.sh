@@ -53,7 +53,8 @@ if ! pgrep -f '[r]ealsense2_camera_node' >/dev/null 2>&1; then
     export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-0}"
     exec ros2 launch realsense2_camera rs_launch.py \
       enable_depth:=true enable_color:=false \
-      depth_module.depth_profile:=480x270x60
+      depth_module.depth_profile:=480x270x60 \
+      config_file:="$ROOT/deploy/realsense_g1.yaml"
   ) >/tmp/stepjepa_realsense.log 2>&1 &
   camera_pid=$!
   started_camera=1

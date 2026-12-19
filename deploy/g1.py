@@ -86,6 +86,8 @@ class State:
     linear: np.ndarray  # pelvis frame
     q: np.ndarray  # WYS order
     dq: np.ndarray
+    torso_base: Rotation | None = None
+    torso_angular: np.ndarray | None = None
 
     def torso(self):
         yaw, roll, pitch = self.q[[2, 5, 8]]

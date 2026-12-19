@@ -2,6 +2,7 @@
 
 import argparse
 from collections import deque
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -18,9 +19,10 @@ from .control import to_sdk
 from .g1 import DT, Head, Inference, Q0, SDK_NAMES, rotation
 from .joystick import Sticks
 from .orin_shadow import Samples, NotReady, stamp
+from .rig_trace import RigTrace
 from .sdk2_state import Reader
 from .shared_sensors import SharedSamples, SharedSensorsReader, start_sensor_bridge
-from .stand import BUNDLE as STAND_BUNDLE
+from .stand import BUNDLE as STAND_BUNDLE, DEFAULT as STAND_DEFAULT
 from .velocity import VelocityEstimator
 
 BIN = Path("outputs/rig")
@@ -29,6 +31,7 @@ GLOBAL = ("tilt", "gyro", "temp", "settle", "duration")
 PHASES = ("wait", "align", "hold", "policy", "stand")
 WARMUP = 40
 STAND_SETTLE = 25
+OBSERVATION_RETRY = 0.030
 VELOCITY_SHA256 = "60600fba9b0bfe4f8b8ffdf9ca9de9f2016e82c135744804b737e77031b70c92"
 
 
@@ -123,9 +126,14 @@ def profile(data, unit_id, *, allow_policy=False, with_stand=False):
     for value in global_values + [v for row in rows for v in row]:
         if type(value) not in (int, float) or not np.isfinite(value):
             raise ValueError("Each profile field needs a finite measured number")
+    if data["duration"] != 0 and not 5 <= data["duration"] <= 60:
+        raise ValueError("duration must be 0 (no limit) or within 5..60 seconds")
     if not np.isfinite(limits).all() or (limits[:, 2:] <= 0).any():
         raise ValueError("Invalid joint gains or limits")
-    nominal = to_sdk(Q0)
+    # Instinct's stand export is entered from its own default crouch after
+    # cold start. Keep single-policy StepJEPA on Q0, but align the dual-policy
+    # HOLD posture to the stand model's expected initial posture.
+    nominal = to_sdk(STAND_DEFAULT if with_stand else Q0)
     if (nominal <= limits[:, 0]).any() or (nominal >= limits[:, 1]).any():
         raise ValueError("Nominal posture outside rig envelope")
     values = [
@@ -149,7 +157,9 @@ def unique_fields(pairs):
 class Responder:
     """One request per policy tick. Never reuse stale actions on sensor errors."""
 
-    def __init__(self, model, limits, handoff=None, estimator=None):
+    def __init__(self, model, limits, handoff=None, estimator=None, trace=None, *, zero_only=False):
+        self.zero_only = zero_only
+        self.trace = trace
         self.estimator = estimator
         self.handoff = handoff
         self.model = model
@@ -157,6 +167,8 @@ class Responder:
         self.seq = 0
         self.phase = None
         self.clipped = 0
+        self.last_command = None
+        self.zero_log_step = None
 
     def answer(self, request, sample):
         magic, seq, phase, *axes = request.split()
@@ -173,7 +185,21 @@ class Responder:
         ):
             raise ValueError("Invalid controls or phase")
         self.seq = seq
-        command = Sticks(*map(float, axes)).command()
+        command = np.asarray(Sticks(*map(float, axes)).command(), dtype=float)
+        if self.zero_only:
+            command.fill(0)
+        previous = self.last_command
+        if previous is None or np.max(np.abs(command - previous)) > 1e-6:
+            print(
+                f"Policy command vx={command[0]:+.3f} vy={command[1]:+.3f} "
+                f"wz={command[2]:+.3f}",
+                flush=True,
+            )
+            if previous is not None and np.linalg.norm(previous) > 1e-6 and np.linalg.norm(command) < 1e-6:
+                self.zero_log_step = 0
+            elif np.linalg.norm(command) > 1e-6:
+                self.zero_log_step = None
+            self.last_command = command.copy()
         if phase != self.phase:
             label = "returning to stand" if switching and phase == 4 else PHASES[phase]
             print(f"Rig state {label}", flush=True)
@@ -188,6 +214,7 @@ class Responder:
         if np.shape(state.linear) != (3,) or not np.isfinite(state.linear).all():
             raise ValueError("Invalid body velocity")
         targets = ""
+        action = raw = target = None
         if phase in (3, 4):
             if self.estimator is not None and self.estimator.frames < WARMUP:
                 raise ValueError("GRU history not ready for policy control")
@@ -201,31 +228,59 @@ class Responder:
                     not np.isfinite(x).all() for x in out.values()
                 ):
                     raise ValueError("Invalid policy output")
-                raw = to_sdk(Q0 + 0.25 * out["action"])
+                action = out["action"]
+                raw = to_sdk(Q0 + 0.25 * action)
                 # A failed send terminates this session and its history.
                 self.model.commit(out["action"])
             target = np.clip(raw, *self.limits.T)
             self.clipped += int(np.count_nonzero(raw != target))
             targets = " " + " ".join(format(float(v), ".9g") for v in target)
 
+        if self.trace is not None:
+            self.trace.record(seq, phase, command, state, action, raw, target)
+        if self.zero_log_step is not None:
+            if self.zero_log_step % 10 == 0:
+                action_norm = float(np.linalg.norm(action)) if action is not None else float("nan")
+                print(
+                    f"Zero recovery {self.zero_log_step * DT:.1f}s: "
+                    f"v=({state.linear[0]:+.3f},{state.linear[1]:+.3f},{state.linear[2]:+.3f}) "
+                    f"max|dq|={np.max(np.abs(state.dq)):.2f} |action|={action_norm:.2f}",
+                    flush=True,
+                )
+            self.zero_log_step += 1
+            if self.zero_log_step > 100:
+                self.zero_log_step = None
+
         # Only the waiting phase can authorize the next manual walk request.
         # A return to STAND includes a braking interval and a policy cross-fade.
-        waiting = (phase == 2 and self.handoff is None) or (
-            phase == 4 and self.handoff.weight == 0.0
-        )
+        waiting = phase == 4 and self.handoff is not None and self.handoff.weight == 0.0
         if waiting and self.estimator is not None and self.estimator.stand_skip is None:
             self.estimator.start_stand_check()
         ready = waiting and (self.estimator is None or self.estimator.walk_ready)
         return f"{'READY' if ready else 'OK'} {seq}{targets}".encode()
 
 
+def fresh_observation(observe, timeout=OBSERVATION_RETRY):
+    """Allow one or two camera ticks to catch up without using stale depth."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        try:
+            return observe()
+        except NotReady:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.001)
+
+
 def serve(interface, wire, responder, observe):
     parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     with parent, child:
-        fd = child.fileno()
+        fds = [child.fileno()]
+        if responder.trace is not None:
+            fds.append(responder.trace.buffer.fileno())
         proc = subprocess.Popen(
-            [str(BIN / "stepjepa_motion"), "--supported-rig", interface, str(fd)],
-            pass_fds=(fd,),
+            [str(BIN / "stepjepa_motion"), "--supported-rig", interface, *map(str, fds)],
+            pass_fds=tuple(fds),
             stdin=subprocess.DEVNULL,
         )
         child.close()
@@ -269,6 +324,8 @@ def parse_args(argv=None):
     run.add_argument("--unit-id", required=True)
     run.add_argument("--profile", type=Path, required=True)
     run.add_argument("--head", type=Path, required=True)
+    run.add_argument("--trace", type=Path, help="New NPZ file for the last 15000 SDK writes")
+    run.add_argument("--zero-only", action="store_true", help="Keep all StepJEPA velocity commands at zero")
     run.add_argument(
         "--allow-policy",
         action="store_true",
@@ -309,6 +366,8 @@ def parse_args(argv=None):
     )
     args = parser.parse_args(argv)
     if args.operation == "supported-rig":
+        if args.zero_only and (not args.allow_policy or args.stand_dir is not None):
+            parser.error("--zero-only requires --allow-policy without a stand policy")
         if args.velocity_model is not None:
             if args.pelvis_frame is not None:
                 parser.error("--pelvis-frame applies to external odometry only")
@@ -330,6 +389,11 @@ def main():
         allow_policy=args.allow_policy,
         with_stand=args.stand_dir is not None,
     )
+    if cfg["duration"] == 0:
+        print(
+            "Session duration limit disabled (duration=0); stop with B or E-stop",
+            flush=True,
+        )
     handoff = None
     if args.stand_dir is not None:
         from .stand import Handoff, Stand
@@ -414,12 +478,15 @@ def main():
             else "Supported rig, posture only",
             flush=True,
         )
-        serve(
-            args.interface,
-            wire,
-            Responder(policy, limits, handoff, estimator),
-            observe,
-        )
+        if args.zero_only:
+            print("Zero only: policy velocity commands locked at zero", flush=True)
+        with RigTrace(args.trace) if args.trace else nullcontext() as trace:
+            serve(
+                args.interface,
+                wire,
+                Responder(policy, limits, handoff, estimator, trace, zero_only=args.zero_only),
+                lambda: fresh_observation(observe),
+            )
 
     try:
         if not args.no_bridge:
@@ -436,7 +503,7 @@ def main():
 
             def observe():
                 bridge.check()
-                return samples.aligned(time.time(), False, args.pelvis_frame, estimator)
+                return samples.aligned(time.monotonic(), False, args.pelvis_frame, estimator)
 
             run_observations(observe)
         else:

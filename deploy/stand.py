@@ -75,6 +75,13 @@ HASHES = {
 
 def torso_imu(state):
     """Convert pelvis angular velocity to torso axes including all three joint rates."""
+    torso_base = getattr(state, "torso_base", None)
+    torso_angular = getattr(state, "torso_angular", None)
+    if torso_base is not None and torso_angular is not None:
+        omega = np.asarray(torso_angular, dtype=np.float32)
+        if omega.shape != (3,) or not np.isfinite(omega).all():
+            raise ValueError("Invalid torso IMU angular velocity")
+        return omega, torso_base.inv().apply([0.0, 0.0, -1.0])
     torso, _ = state.torso()
     yaw, roll, _ = state.q[[2, 5, 8]]
     dy, dr, dp = state.dq[[2, 5, 8]]
@@ -181,15 +188,29 @@ class Handoff:
 
     def reset(self):
         self.stand.reset()
-        self.previous = Q0.copy()
+        # Instinct enters stand with the cold-start action history at zero,
+        # which is the stand export's own default posture, not StepJEPA Q0.
+        self.previous = DEFAULT.copy()
         self.weight = 0.0
         self.idle = 0
+        self.model_ready = False
 
     def target(self, model, sample, command, walk):
         depth, state, exposure, _ = sample
         standing = self.stand.target(state, self.previous)
+        if not walk and self.weight == 0.0:
+            # Match Instinct's stand loop: do not add StepJEPA GPU latency to
+            # pure standing control. The policy is reset and ramped in when a
+            # walk transition is requested.
+            self.idle += 1
+            self.previous = standing
+            self.model_ready = False
+            return standing
         if not walk:
             command = (0.0, 0.0, 0.0)
+        if walk and not self.model_ready:
+            model.reset()
+            self.model_ready = True
         out = model.propose(depth, state, command, exposure)
         if out["action"].shape != (29,) or any(
             not np.isfinite(v).all() for v in out.values()

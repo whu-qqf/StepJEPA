@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from types import SimpleNamespace as NS
+import math
 import time
 import unittest
 from unittest.mock import patch
@@ -127,14 +128,19 @@ class BridgeTests(unittest.TestCase):
 
     def test_remote(self):
         self.assertEqual(Sticks(0.1, -1, -0.09).command(), (0, 0, 0))
-        self.assertEqual(Sticks(-1, 1, -1).command(), (1, 0.2, 1))
+        self.assertEqual(Sticks(0, 1, -1).command(), (0.3, 0, 1))
         self.assertEqual(Sticks(1, 0, 1).command(), (0, -0.2, -1))
+        vx, vy, wz = Sticks(-1, 1, -1).command()
+        self.assertAlmostEqual(math.hypot(vx, vy), 0.3)
+        self.assertLessEqual(vx, 0.3)
+        self.assertLessEqual(abs(vy), 0.2)
+        self.assertEqual(wz, 1)
         receiver = Receiver()
         with self.assertRaises(ValueError):
             receiver.read()
         with patch("deploy.joystick.time.monotonic", side_effect=[1.0, 1.05, 1.25]):
             receiver.receive(NS(lx=0, ly=0.55, rx=0))
-            self.assertAlmostEqual(receiver.read().command()[0], 0.5)
+            self.assertAlmostEqual(receiver.read().command()[0], 0.15)
             with self.assertRaisesRegex(ValueError, "Stale"):
                 receiver.read()
         for invalid in [float("nan"), 1.1, float("inf")]:
@@ -148,8 +154,8 @@ class BridgeTests(unittest.TestCase):
         z, now, pose, _ = mock_samples().aligned(1.031, True, "pelvis")
         sticks = Sticks(-0.55, 0.55, 1)
         frame = policy.step(z, now, sticks.command(), pose)
-        np.testing.assert_allclose(policy.runtime._state[-1][-3:], [0.5, 0.1, -1])
-        np.testing.assert_allclose(policy.runtime._previous_fpm_state[9:12], [0.5, 0.1, -1])
+        np.testing.assert_allclose(policy.runtime._state[-1][-3:], [0.15, 0.1, -1])
+        np.testing.assert_allclose(policy.runtime._previous_fpm_state[9:12], [0.15, 0.1, -1])
         image = dashboard(dict(t=0.1, inference_ms=1.0, sticks=sticks, **frame), "OFFLINE")
         self.assertGreater(image.shape[0], SIZE[1])
         policy.reset()
