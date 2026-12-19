@@ -462,6 +462,14 @@ class RigTests(unittest.TestCase):
 
         torch.set_num_threads(1)
         m, d, ids, motors = scene(DEFAULT_DIR / "g1.xml", 0, 0.15, 0.4)
+        if handoff is not None:
+            foot = m.body("left_ankle_roll_link").id
+            initial_height = d.xpos[foot, 2]
+            d.qpos[m.jnt_qposadr[ids]] = STAND_DEFAULT
+            d.ctrl[motors] = STAND_DEFAULT
+            mj.mj_forward(m, d)
+            d.qpos[2] += initial_height - d.xpos[foot, 2]
+            mj.mj_forward(m, d)
         camera = Camera(m)
         cfg = fixture()
         # Virtual test values only. Never export to a rig profile.
@@ -493,7 +501,7 @@ class RigTests(unittest.TestCase):
         speeds, xs = [], []
         raw_projected = 0
         m.opt.timestep = 0.002
-        last = to_sdk(Q0)
+        last = to_sdk(d.ctrl[motors])
         with subprocess.Popen(
             [DRIVER], stdin=subprocess.PIPE, stdout=subprocess.PIPE
         ) as proc:
