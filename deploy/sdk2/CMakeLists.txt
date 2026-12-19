@@ -29,4 +29,7 @@ if(STEPJEPA_MOTION)
 endif()
 
 # Pipe-only MuJoCo driver. Independent of the live motion build option.
-stepjepa_node(stepjepa_sim_drive sim_drive.cpp)
+# The portable read-only archive deliberately omits the simulator and drive headers.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sim_drive.cpp")
+    stepjepa_node(stepjepa_sim_drive sim_drive.cpp)
+endif()

@@ -68,12 +68,14 @@ PYTHONPATH="$PWD/stepjepa:$PWD" python -m unittest discover -s stepjepa/tests -p
 
 ### 线速度来源与离线验证
 
+只读采集步骤、ROS 消息年龄、质心修正与首次锁零复盘见 `deploy/G1_VELOCITY_zh.md`。下例使用本手册第 1 节编译的 outputs/rig/stepjepa_state。
+
 在 G1 PR（machine 5）上可单独对照 SDK2 LowState 推算的 GRU 速度与机身坐标系里程计。以下命令只订阅状态，不启动相机、策略或电机发送器。先按现场流程固定机器人并保持静止，输出路径须为新文件。
 
 ```bash
 source /workspace/unitree-jetson-container/env.sh
 /opt/conda/envs/robomimic/bin/python -m deploy.compare_velocity \
-  --interface enP8p1s0 --odom /dog_odom --pelvis-frame robot_center \
+  --reader-dir outputs/rig --interface enP8p1s0 --odom /dog_odom --pelvis-frame robot_center \
   --seconds 15 --output outputs/rig/velocity-rest-02.npz
 ```
 
