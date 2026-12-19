@@ -14,6 +14,7 @@ from deploy.rig_sim import (
     DEFAULT_DIR,
     DRIVER,
     Case,
+    SimVelocityFilter,
     command,
     rollout,
     stick,
@@ -22,6 +23,43 @@ from deploy.rig_sim import (
 
 
 class RigSimTests(unittest.TestCase):
+    def test_velocity_filter(self):
+        first = np.array([1.0, 0.0, -1.0])
+        filt = SimVelocityFilter(40)
+        np.testing.assert_array_equal(filt.update(first), first)
+        for step in range(1, 6):
+            np.testing.assert_allclose(
+                filt.update(np.zeros(3)), first * np.exp(-step * 0.5)
+            )
+        direct = SimVelocityFilter(0)
+        direct.update(first)
+        np.testing.assert_array_equal(direct.update(-first), -first)
+        for tau in (-1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                Case("bad", ((2, 0, 0),), filter_tau_ms=tau)
+        with self.assertRaises(ValueError):
+            Case("bad", ((2, 0, 0),), velocity="gru", filter_tau_ms=40)
+
+    def test_paired_velocity_sources(self):
+        from deploy.rig_velocity_study import trials
+
+        profile = Path("draft.json")
+        jobs = list(trials(profile, Path("study")))
+        self.assertEqual(len(jobs), 160)
+        self.assertEqual(len({job[1] for job in jobs}), 160)
+        for k in range(0, len(jobs), 5):
+            group = jobs[k : k + 5]
+            self.assertEqual(
+                len({(j[0].segments, j[0].name, *j[2:]) for j in group}), 1
+            )
+            self.assertEqual(
+                [(j[0].velocity, j[0].filter_tau_ms) for j in group],
+                [("origin", 0), ("origin", 40), ("com", 0), ("com", 40), ("gru", 0)],
+            )
+            self.assertTrue(all(j[0].capture_estimator for j in group))
+            self.assertEqual(group[-1][0].odom_ms, 0)
+            self.assertEqual(group[-1][0].odom_std_mps, 0)
+
     def test_manifest_and_reference(self):
         digest = verify_bundle()
         ref = BUNDLE.parents[1] / "sample" / "summary.json"

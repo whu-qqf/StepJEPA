@@ -58,6 +58,8 @@ class Case:
     gyro_std_rps: float = 0
     attitude_std_deg: float = 0
     motor_ms: int = 0
+    filter_tau_ms: float = 0
+    capture_estimator: bool = False
 
     def __post_init__(self):
         if self.terrain not in {
@@ -93,7 +95,11 @@ class Case:
             )
         ):
             raise ValueError("Invalid sensor noise")
-        if self.velocity == "gru" and (self.odom_std_mps or self.odom_ms):
+        if not np.isfinite(self.filter_tau_ms) or self.filter_tau_ms < 0:
+            raise ValueError("Invalid velocity filter time constant")
+        if self.velocity == "gru" and (
+            self.odom_std_mps or self.odom_ms or self.filter_tau_ms
+        ):
             raise ValueError("GRU does not consume odometry")
 
 
@@ -262,6 +268,22 @@ def contact(m, d, feet):
     return load, points
 
 
+class SimVelocityFilter:
+    """Causal one-pole filter at the policy sampling period, reset per episode."""
+
+    def __init__(self, tau_ms):
+        self.alpha = -np.expm1(-DT * 1000 / tau_ms) if tau_ms else 1.0
+        self.value = None
+
+    def update(self, sample):
+        self.value = (
+            sample.copy()
+            if self.value is None or self.alpha == 1
+            else self.value + self.alpha * (sample - self.value)
+        )
+        return self.value
+
+
 def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed=72):
     torch.set_num_threads(1)
     actor_hash = verify_bundle()
@@ -273,6 +295,9 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
     ]
     motor_queue = deque([d.ctrl[motors].copy() for _ in range(case.motor_ms // 2)])
     lever = m.body("pelvis").ipos.copy()
+    lpf = SimVelocityFilter(case.filter_tau_ms)
+    accelerations = deque(maxlen=1 + case.imu_ms // 2)
+    estimator_inputs = []
     policy = Inference(device, 0)
     policy.warmup()
     gru = None
@@ -333,6 +358,10 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
             if case.gyro_std_rps:
                 sensed_w += imu_rng.normal(0, case.gyro_std_rps, 3)
             history.append(State(sensed_base, sensed_w, lin, q, dq))
+            if gru or case.capture_estimator:
+                accelerations.append(
+                    d.sensor("imu-pelvis-linear-acceleration").data.copy()
+                )
             request = i % STRIDE == 0
             v, w = command(case, i)
             if request:
@@ -367,16 +396,23 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
                 imu = history[max(0, len(history) - 1 - case.imu_ms // 2)]
                 odom = history[max(0, len(history) - 1 - case.odom_ms // 2)]
                 state = State(imu.base, imu.angular, odom.linear, q, dq)
-                if case.velocity == "com":
-                    # Convert at the odometry timestamp, including its delayed angular velocity.
-                    state.linear = odom.linear + np.cross(odom.angular, lever)
                 if case.odom_std_mps:
                     state.linear = state.linear + odom_rng.normal(
                         0, case.odom_std_mps, 3
                     )
+                if gru or case.capture_estimator:
+                    sensor_features = features(state, accelerations[0])
+                if case.capture_estimator:
+                    estimator_inputs.append(
+                        (sensor_features, state.linear, odom.angular)
+                    )
                 if gru:
-                    acc = d.sensor("imu-pelvis-linear-acceleration").data
-                    state.linear = gru.step(features(state, acc), i * SERVO)
+                    state.linear = gru.step(sensor_features, i * SERVO)
+                else:
+                    if case.velocity == "com":
+                        # Conversion uses the gyro measurement at the odometry timestamp.
+                        state.linear = state.linear + np.cross(odom.angular, lever)
+                    state.linear = lpf.update(state.linear)
                 exposure = (
                     history[max(0, len(history) - 1 - case.depth_ms // 2)]
                     if case.depth_ms
@@ -441,6 +477,11 @@ def rollout(case, directory, device, profile_file=None, fixture_rate=False, seed
             map(np.asarray, zip(*samples)),
         )
     )
+    if case.capture_estimator:
+        feat, origin, omega = map(np.asarray, zip(*estimator_inputs))
+        extra.update(
+            estimator_features=feat, odom_input=origin, odom_omega=omega, lever=lever
+        )
     cfg = dict(
         case=asdict(case),
         device=device,
