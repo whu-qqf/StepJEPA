@@ -33,7 +33,7 @@ umask 077
 OUT=$(mktemp -d "$HOME/stepjepa-dynamic011.XXXXXXXX")
 echo "OUT=$OUT"
 export ROS_LOG_DIR="$OUT/roslog"
-cp "$here"/{dynamic.py,compare.py,kinematic_velocity.py,capture.sh,SHA256SUMS} "$OUT/"
+cp "$here"/{dynamic.py,compare.py,kinematic_velocity.py,test_graph.py,capture.sh,SHA256SUMS} "$OUT/"
 (cd "$OUT" && sha256sum -c SHA256SUMS)
 status=0
 "$PY" -B -u "$OUT/dynamic.py" 2>&1 | tee "$OUT/run.log" || status=$?
