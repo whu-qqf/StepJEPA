@@ -1,0 +1,329 @@
+{
+  "after_first_100": {
+    "first_index": 100,
+    "stop_index": 3000,
+    "frames": 2900,
+    "seconds_start": 2.0000813319999224,
+    "near_count": 2900,
+    "near_fk_origin_gt_005_count": 0,
+    "corrected_count": 2900,
+    "gyro_p95": 0.01464496273547411,
+    "joint_speed_max_axis_p95": 0.056567370891571045,
+    "norm_p95_mps": {
+      "odom": 1.0103800796840807e-06,
+      "fk_origin": 0.016786904865273507,
+      "fk_com": 0.016749329759928155,
+      "gru": 0.2316238299012184
+    },
+    "difference_p95_mps": {
+      "odom_fk_origin": 0.0167870431369108,
+      "odom_fk_com": 0.01674919457173316,
+      "odom_gru": 0.23162447341886766,
+      "gru_fk_com": 0.23142794440345107
+    },
+    "forward_corr_odom_fk_origin": null,
+    "forward_corr_odom_gru": null
+  },
+  "sections": [
+    {
+      "first_index": 0,
+      "stop_index": 250,
+      "frames": 250,
+      "seconds_start": 0.0,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.014896558271721004,
+      "joint_speed_max_axis_p95": 0.055795996077358696,
+      "norm_p95_mps": {
+        "odom": 1.2159174467136691e-06,
+        "fk_origin": 0.01834596555166173,
+        "fk_com": 0.018507720496363393,
+        "gru": 0.23122678697109222
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.018345916932604175,
+        "odom_fk_com": 0.01850764460672887,
+        "odom_gru": 0.231226956347271,
+        "gru_fk_com": 0.2312442923899571
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 250,
+      "stop_index": 500,
+      "frames": 250,
+      "seconds_start": 5.0000793319999275,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.0146100009791553,
+      "joint_speed_max_axis_p95": 0.054853204637765884,
+      "norm_p95_mps": {
+        "odom": 9.702383202606978e-07,
+        "fk_origin": 0.017737715431598338,
+        "fk_com": 0.017774395185135083,
+        "gru": 0.23123563453555107
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.017737488260793154,
+        "odom_fk_com": 0.017774445316280092,
+        "odom_gru": 0.2312353828831485,
+        "gru_fk_com": 0.23159105688797604
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 500,
+      "stop_index": 750,
+      "frames": 250,
+      "seconds_start": 10.000083048999954,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.01496264883317053,
+      "joint_speed_max_axis_p95": 0.054853204637765884,
+      "norm_p95_mps": {
+        "odom": 8.273516171072181e-07,
+        "fk_origin": 0.016699250585901527,
+        "fk_com": 0.016781415284565636,
+        "gru": 0.23172178342938424
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.016699194537060532,
+        "odom_fk_com": 0.01678135638332361,
+        "odom_gru": 0.2317225331693693,
+        "gru_fk_com": 0.23235416277172655
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 750,
+      "stop_index": 1000,
+      "frames": 250,
+      "seconds_start": 15.000077502999943,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.013459753477945922,
+      "joint_speed_max_axis_p95": 0.056567370891571045,
+      "norm_p95_mps": {
+        "odom": 8.612468792053905e-07,
+        "fk_origin": 0.01640476640917639,
+        "fk_com": 0.016235194943444387,
+        "gru": 0.23121656477451324
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.016404948066352627,
+        "odom_fk_com": 0.016235209996488555,
+        "odom_gru": 0.23121630059279655,
+        "gru_fk_com": 0.2310392359609742
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 1000,
+      "stop_index": 1250,
+      "frames": 250,
+      "seconds_start": 20.000087997999913,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.01464496273547411,
+      "joint_speed_max_axis_p95": 0.05922432113438842,
+      "norm_p95_mps": {
+        "odom": 1.180260663391876e-06,
+        "fk_origin": 0.015234498206824139,
+        "fk_com": 0.01532829334005378,
+        "gru": 0.23183736205101013
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.015234629444104163,
+        "odom_fk_com": 0.015328270742531305,
+        "odom_gru": 0.23183724762052987,
+        "gru_fk_com": 0.23154529064071355
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 1250,
+      "stop_index": 1500,
+      "frames": 250,
+      "seconds_start": 25.000081324999996,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.016088807675987474,
+      "joint_speed_max_axis_p95": 0.054853204637765884,
+      "norm_p95_mps": {
+        "odom": 1.2509722048579785e-06,
+        "fk_origin": 0.01511453300868198,
+        "fk_com": 0.014637413894714216,
+        "gru": 0.23156745955348015
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.01511463012849529,
+        "odom_fk_com": 0.014637503839986342,
+        "odom_gru": 0.23156672916802196,
+        "gru_fk_com": 0.23122418118413632
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 1500,
+      "stop_index": 1750,
+      "frames": 250,
+      "seconds_start": 30.0000784209999,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.014118141634389757,
+      "joint_speed_max_axis_p95": 0.056567370891571045,
+      "norm_p95_mps": {
+        "odom": 8.420513707790137e-07,
+        "fk_origin": 0.01439517648547347,
+        "fk_com": 0.014625738443130535,
+        "gru": 0.2314099833369255
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.014395221788416323,
+        "odom_fk_com": 0.014625949949650933,
+        "odom_gru": 0.2314095197948406,
+        "gru_fk_com": 0.23109894496012873
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 1750,
+      "stop_index": 2000,
+      "frames": 250,
+      "seconds_start": 35.00007988599998,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.015350429713726042,
+      "joint_speed_max_axis_p95": 0.05999569594860077,
+      "norm_p95_mps": {
+        "odom": 1.0298140475569584e-06,
+        "fk_origin": 0.01593479342076532,
+        "fk_com": 0.01603719727663385,
+        "gru": 0.23143568485975266
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.01593483127538699,
+        "odom_fk_com": 0.016037290735218004,
+        "odom_gru": 0.23143604157354025,
+        "gru_fk_com": 0.23158605140968094
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 2000,
+      "stop_index": 2250,
+      "frames": 250,
+      "seconds_start": 40.00008657799992,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.014274130435660481,
+      "joint_speed_max_axis_p95": 0.0540818331763148,
+      "norm_p95_mps": {
+        "odom": 9.570968753442635e-07,
+        "fk_origin": 0.017623562509621573,
+        "fk_com": 0.017765314970137103,
+        "gru": 0.2314725786447525
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.01762351625791323,
+        "odom_fk_com": 0.01776533990518856,
+        "odom_gru": 0.23147233425047664,
+        "gru_fk_com": 0.23134880252528445
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 2250,
+      "stop_index": 2500,
+      "frames": 250,
+      "seconds_start": 45.00007316999995,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.014256191067397592,
+      "joint_speed_max_axis_p95": 0.056567370891571045,
+      "norm_p95_mps": {
+        "odom": 9.897857945509619e-07,
+        "fk_origin": 0.01821140958092146,
+        "fk_com": 0.017791982977800973,
+        "gru": 0.23189462050795553
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.01821127145327941,
+        "odom_fk_com": 0.0177917805520035,
+        "odom_gru": 0.23189492123146244,
+        "gru_fk_com": 0.2314814938829307
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 2500,
+      "stop_index": 2750,
+      "frames": 250,
+      "seconds_start": 50.000072203999935,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.01525226328521967,
+      "joint_speed_max_axis_p95": 0.05828152969479561,
+      "norm_p95_mps": {
+        "odom": 7.157784884068919e-07,
+        "fk_origin": 0.01804480326499447,
+        "fk_com": 0.01797218601761294,
+        "gru": 0.23200956657528876
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.018044422172523368,
+        "odom_fk_com": 0.017971909026811093,
+        "odom_gru": 0.23200941913633724,
+        "gru_fk_com": 0.23127630301971863
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    },
+    {
+      "first_index": 2750,
+      "stop_index": 3000,
+      "frames": 250,
+      "seconds_start": 55.00006927499999,
+      "near_count": 250,
+      "near_fk_origin_gt_005_count": 0,
+      "corrected_count": 250,
+      "gyro_p95": 0.013993114931508899,
+      "joint_speed_max_axis_p95": 0.054853204637765884,
+      "norm_p95_mps": {
+        "odom": 8.957378554164241e-07,
+        "fk_origin": 0.016502426502027986,
+        "fk_com": 0.01648082589120468,
+        "gru": 0.23178218603134154
+      },
+      "difference_p95_mps": {
+        "odom_fk_origin": 0.016502497270408485,
+        "odom_fk_com": 0.016481174392994343,
+        "odom_gru": 0.23178203442891795,
+        "gru_fk_com": 0.23069523170572623
+      },
+      "forward_corr_odom_fk_origin": null,
+      "forward_corr_odom_gru": null
+    }
+  ]
+}
