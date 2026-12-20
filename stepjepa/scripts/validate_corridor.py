@@ -20,6 +20,7 @@ parser.add_argument("--closed-loop-mode", choices=("elev_support", "elev_only", 
 parser.add_argument("--bev-checkpoint", type=Path,
                     help="Frozen BEV-SRU checkpoint required for elevation-based closed-loop students.")
 parser.add_argument("--depth-occlusion", type=int, choices=(0, 50), default=0)
+parser.add_argument("--wys-actor-encoding", action="store_true")
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 if bool(args_cli.closed_loop_student) != bool(args_cli.closed_loop_mode):
@@ -54,6 +55,7 @@ def main(env_cfg, agent_cfg):
         env, _, _ = make_env_and_policy(
             args_cli.task, env_cfg, agent_cfg, args_cli.checkpoint, args_cli.device,
             bev_checkpoint=bev_checkpoint, closed_loop_mode=mode,
+            wys_actor_encoding=args_cli.wys_actor_encoding,
         )
         env.evaluation_occlusion = args_cli.depth_occlusion
         env.cached = None

@@ -24,6 +24,10 @@ parser.add_argument("--stage2-restart-after", type=int, default=500,
                     help="Restart the simulator/PPO process at this Stage 2 update")
 parser.add_argument("--actor-state-noise", action="store_true",
                     help="Apply bounded observation noise only to the student's 99D state")
+parser.add_argument("--wys-observation-noise", action="store_true",
+                    help="Apply the original WYS observation noise and angular/joint-velocity scales")
+parser.add_argument("--task", default="FPM-G1-Train-v0",
+                    choices=("FPM-G1-Train-v0", "FPM-G1-WYS-DR-v0"))
 parser.add_argument("--action-delay-steps", type=int, default=0,
                     help="Randomize execution delay uniformly from zero through this many control steps")
 parser.add_argument("--camera-jitter", action="store_true",
@@ -66,6 +70,8 @@ if args.stage1_batch_size <= 0 or args.stage2_action_std <= 0:
     parser.error("Stage 1 batch size and Stage 2 action standard deviation must be positive")
 if args.stage2_action_std_max < args.stage2_action_std:
     parser.error("Stage 2 action standard deviation cap must be at least its initial value")
+if args.actor_state_noise and args.wys_observation_noise:
+    parser.error("--actor-state-noise and --wys-observation-noise are mutually exclusive")
 
 stage1_iterations = 5 if args.smoke else args.stage1_iterations
 stage2_iterations = 5 if args.smoke else args.stage2_iterations
@@ -118,7 +124,8 @@ from fpm.teacher_takeover import TeacherTakeover
 from fpm.terrains import TRAINING_TERRAINS_CFG
 
 
-TASK = "FPM-G1-Train-v0"
+TASK = args.task
+ACTOR_ENCODING = "wys_rel_v1" if args.wys_observation_noise else "raw"
 ROLLOUT_STEPS = 24
 GAMMA = .99
 LAMBDA = .95
@@ -238,6 +245,7 @@ def main():
     config_path = args.output / "config.json"
     config = {
         "task": TASK,
+        "actor_encoding": ACTOR_ENCODING,
         "mode": args.mode,
         "teacher": str(args.teacher.resolve()),
         "teacher_frozen": True,
@@ -256,11 +264,19 @@ def main():
         },
         "student_domain_randomization": {
             "actor_state_noise": args.actor_state_noise,
+            "wys_observation_noise": args.wys_observation_noise,
+            "wys_actor_encoding": args.wys_observation_noise,
             "ranges": {
                 "lin_vel": [-0.10, 0.10], "ang_vel": [-0.05, 0.05],
                 "projected_gravity": [-0.03, 0.03], "joint_pos": [-0.01, 0.01],
                 "joint_vel": [-0.20, 0.20],
-            } if args.actor_state_noise else None,
+            } if args.actor_state_noise else (
+                {"lin_vel": [-0.15, 0.15], "lin_vel_spike_probability": 1e-4,
+                 "lin_vel_spike_amplitude": 5.0, "ang_vel": [-0.20, 0.20],
+                 "ang_vel_spike_probability": 1e-4, "ang_vel_spike_amplitude": 10.0,
+                 "projected_gravity": [-0.05, 0.05], "joint_pos": [-0.01, 0.01],
+                 "joint_vel": [-1.50, 1.50], "post_scale": {"ang_vel": 0.2, "joint_vel": 0.05}}
+                if args.wys_observation_noise else None),
             "action_delay_steps": args.action_delay_steps,
             "camera_jitter": args.camera_jitter,
             "closed_loop_state_clean": True,
@@ -270,13 +286,16 @@ def main():
             "mass_scale": [0.8, 1.2], "com_offset_m": [-0.05, 0.05],
             "joint_default_offset_rad": [-0.01, 0.01], "joint_friction": [-0.05, 0.05],
             "pelvis_constant_force_n": [-7.0, 7.0],
-            "actuator_pd_gain_scale": [0.90, 1.10],
-            "push_interval_s": [6.0, 8.0],
-            "push_velocity": {
-                "x": [-0.25, 0.25], "y": [-0.25, 0.25], "z": [-0.1, 0.1],
-                "roll": [-0.2, 0.2], "pitch": [-0.2, 0.2], "yaw": [-0.3, 0.3],
-            },
-            "gravity_assist": False, "gravity_offset_curriculum": False,
+            "static_friction": cfg.events.physics_material.params["static_friction_range"],
+            "dynamic_friction": cfg.events.physics_material.params["dynamic_friction_range"],
+            "restitution": cfg.events.physics_material.params["restitution_range"],
+            "actuator_pd_gain_scale": cfg.events.actuator_pd_gains.params["stiffness_distribution_params"],
+            "damping_scale": cfg.events.actuator_pd_gains.params["damping_distribution_params"],
+            "push_interval_s": cfg.events.push_robot.interval_range_s,
+            "push_velocity": cfg.events.push_robot.params["velocity_range"],
+            "action_rate_l2": cfg.rewards.action_rate_l2.weight,
+            "gravity_assist": cfg.events.gravity_assist is not None,
+            "gravity_offset_curriculum": cfg.curriculum.gravity_offset_level is not None,
         },
         "rollout_steps_per_env": ROLLOUT_STEPS,
         "seed": seed,
@@ -306,11 +325,26 @@ def main():
         bev_checkpoint=str(args.reconstructor) if args.mode != "depth8_only" else None,
         closed_loop_mode=args.mode,
         actor_state_noise=args.actor_state_noise,
+        wys_observation_noise=args.wys_observation_noise,
         action_delay_steps=args.action_delay_steps,
         camera_jitter=args.camera_jitter,
     )
     try:
         obs = env.get_observations()
+        if args.smoke and args.wys_observation_noise:
+            # Compare clean encoding to the corresponding WYS terms in StepJEPA order.
+            raw = env.states[-1]
+            robot = env.unwrapped.scene["robot"].data
+            env.wys_observation_noise = False
+            try:
+                clean = env._actor_state_for_student(raw, robot.default_joint_pos, robot.default_joint_vel)
+            finally:
+                env.wys_observation_noise = True
+            ref = obs["policy"]
+            torch.testing.assert_close(clean, torch.cat((ref[:, :9], ref[:, 12:99], ref[:, 9:12]), dim=-1))
+            if torch.equal(clean, obs["student"][:, :99]):
+                raise RuntimeError("Missing student noise")
+            print("[WYS] clean 99D parity passed, noisy student differs", flush=True)
         if "student" not in obs or "critic" not in obs:
             raise RuntimeError("Expected online student and privileged critic observations")
         policy = GuideWalkActorCritic(args.mode, obs["student"].shape[-1], obs["critic"].shape[-1],
@@ -321,7 +355,7 @@ def main():
             saved_stage = saved.get("stage")
             stage_ok = saved_stage == expected_stage or (args.phase == "warm_start" and saved_stage is None)
             if (saved["mode"] != args.mode or saved["critic_dim"] != obs["critic"].shape[-1]
-                    or not stage_ok):
+                    or saved.get("actor_encoding", "raw") != ACTOR_ENCODING or not stage_ok):
                 raise ValueError(f"Incompatible Stage {expected_stage} checkpoint: {input_checkpoint}")
             if args.phase == "resume" and saved["iteration"] != start_iteration:
                 raise ValueError(f"Expected a Stage 2 checkpoint at iteration {start_iteration}: {input_checkpoint}")
@@ -389,7 +423,7 @@ def main():
                     value = policy.value(obs).squeeze(-1)
                     if stage == 1:
                         student_action = mean
-                        gravity_z = obs["student"][:, 8]
+                        gravity_z = obs["policy" if args.wys_observation_noise else "student"][:, 8]
                         tilt = (-gravity_z).clamp(-1, 1).acos()
                         action_gap = (target - mean).square().mean(-1).sqrt()
                         execute_teacher, _, _ = takeover.select(torch.maximum(action_gap, 2 * tilt))
@@ -514,7 +548,7 @@ def save_checkpoint(policy, obs, *, stage, iteration, name):
         raise RuntimeError(f"Refusing to save a checkpoint with non-finite parameters at iteration {iteration}")
     path = args.output / name
     temporary = path.with_suffix(".tmp")
-    torch.save({"model": policy.state_dict(), "stage": stage, "iteration": iteration,
+    torch.save({"model": policy.state_dict(), "actor_encoding": ACTOR_ENCODING, "stage": stage, "iteration": iteration,
                 "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, temporary)
     temporary.replace(path)
 

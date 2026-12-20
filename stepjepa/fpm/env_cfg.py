@@ -388,6 +388,25 @@ class FpmEnvCfg_TRAIN(FpmEnvCfg):
 
 
 @configclass
+class FpmEnvCfg_WYS_DR(FpmEnvCfg_TRAIN):
+    """WYS-strength physical DR with clean teacher observations."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.observations.policy.enable_corruption = False
+        self.events.gravity_assist = None
+        self.curriculum.gravity_offset_level = None
+        self.events.actuator_pd_gains.params["stiffness_distribution_params"] = (0.95, 1.05)
+        self.events.actuator_pd_gains.params["damping_distribution_params"] = (0.95, 1.05)
+        self.events.push_robot.interval_range_s = (4.0, 4.0)
+        self.events.push_robot.params["velocity_range"] = {
+            "x": (-0.50, 0.50), "y": (-0.50, 0.50), "z": (-0.20, 0.20),
+            "roll": (-0.52, 0.52), "pitch": (-0.52, 0.52), "yaw": (-0.78, 0.78),
+        }
+        self.rewards.action_rate_l2.weight = -0.01
+
+
+@configclass
 class FpmLocomotionValidationEnvCfg(FpmEnvCfg_PLAY):
     episode_length: float = 10.0
 

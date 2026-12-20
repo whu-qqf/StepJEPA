@@ -13,7 +13,8 @@ from fpm.observation_history import HISTORY_OFFSETS, mask_random_half
 class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
     def __init__(
         self, env, *, bev_checkpoint=None, closed_loop_mode=None,
-        actor_state_noise=False, action_delay_steps=0, camera_jitter=False, **kwargs,
+        actor_state_noise=False, wys_observation_noise=False, wys_actor_encoding=False,
+        action_delay_steps=0, camera_jitter=False, **kwargs,
     ):
         if closed_loop_mode not in ("elev_support", "elev_only", "depth8_only"):
             raise ValueError("A supported closed-loop student mode is required")
@@ -24,6 +25,14 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
         self.cached = None
         self.closed_loop_mode = closed_loop_mode
         self.actor_state_noise = bool(actor_state_noise)
+        self.wys_observation_noise = bool(wys_observation_noise)
+        self.wys_actor_encoding = bool(wys_actor_encoding or wys_observation_noise)
+        if self.actor_state_noise and self.wys_actor_encoding:
+            raise ValueError("Choose actor_state_noise or wys_observation_noise, not both")
+        if self.wys_observation_noise:
+            from fpm.env_cfg import ObservationsCfg
+            # Separate instance: Isaac Lab clears noise on the clean teacher group.
+            self.wys_terms = ObservationsCfg.PolicyCfg()
         self.action_delay_steps = int(action_delay_steps)
         self.camera_jitter = bool(camera_jitter)
         self.evaluation_occlusion = None
@@ -53,7 +62,7 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
             self._bev_model_verified = False
         self._find_closed_loop_scan()
         teacher_corruption = bool(self.unwrapped.cfg.observations.policy.enable_corruption)
-        if self.actor_state_noise or self.action_delay_steps:
+        if self.actor_state_noise or self.wys_observation_noise or self.wys_actor_encoding or self.action_delay_steps:
             if teacher_corruption:
                 raise RuntimeError("Teacher policy corruption must be disabled when student-side DR is enabled")
             scan = self.unwrapped.cfg.observations.policy.foothold_scan
@@ -63,10 +72,12 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
                 raise RuntimeError("Teacher foothold drift must be disabled")
         print(
             "[DR CONFIG] teacher_corruption=%s foothold_scan_noise=%s actor_state_noise=%s "
+            "wys_observation_noise=%s wys_actor_encoding=%s "
             "action_delay_steps=%d camera_jitter=%s closed_loop_state_clean=True" % (
                 teacher_corruption,
                 self.unwrapped.cfg.observations.policy.foothold_scan.noise is not None,
-                self.actor_state_noise, self.action_delay_steps, self.camera_jitter,
+                self.actor_state_noise, self.wys_observation_noise, self.wys_actor_encoding,
+                self.action_delay_steps, self.camera_jitter,
             ), flush=True,
         )
         seed = self.unwrapped.cfg.seed
@@ -148,7 +159,11 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
         if self.closed_loop_mode == "depth8_only":
             depth_history = torch.stack(self.closed_loop_depth)[depth_indices, env_ids]
             depth_history = depth_history.masked_fill(strip[:, None], 0)
-            student = torch.cat((state_history[:, -1], depth_history.flatten(1)), dim=-1)
+            actor_state = state_history[:, -1]
+            actor_state = self._actor_state_for_student(
+                actor_state, robot.default_joint_pos, robot.default_joint_vel
+            )
+            student = torch.cat((actor_state, depth_history.flatten(1)), dim=-1)
             obs = obs.clone()
             obs["student"] = student
             self.cached = obs
@@ -230,8 +245,9 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
         foothold_height = torch.cat((feet_body, height_patches), dim=-1).flatten(1)
         foothold_support = support_patches.flatten(1)
         actor_state = state_history[:, -1]
-        if self.actor_state_noise:
-            actor_state = self._corrupt_body_state(actor_state)
+        actor_state = self._actor_state_for_student(
+            actor_state, robot.default_joint_pos, robot.default_joint_vel
+        )
         student = torch.cat((actor_state, foothold_height), dim=-1)
         if self.closed_loop_mode == "elev_support":
             student = torch.cat((student, foothold_support), dim=-1)
@@ -341,4 +357,33 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
         state[:, 6:9] += torch.rand_like(state[:, 6:9]) * .06 - .03
         state[:, 9:38] += torch.rand_like(state[:, 9:38]) * .02 - .01
         state[:, 38:67] += torch.rand_like(state[:, 38:67]) * .40 - .20
+        return state
+
+    def _wys_actor_state(self, state, default_joint_pos, default_joint_vel):
+        """Apply the WYS policy observation corruption and feature scales.
+
+        The clean state retained in ``self.states`` is the input to BEV-SRU and
+        Ego-Warp.  This copy is used only by the student actor.  Noise is
+        sampled in the physical units used by WYS, then the angular velocity
+        and joint velocity blocks receive the original WYS observation scales.
+        """
+        state = state.clone()
+        state[:, 9:38] -= default_joint_pos
+        state[:, 38:67] -= default_joint_vel
+        if self.wys_observation_noise:
+            terms = self.wys_terms
+            for start, end, term in ((0, 3, terms.base_lin_vel), (3, 6, terms.base_ang_vel),
+                                     (6, 9, terms.projected_gravity), (9, 38, terms.joint_pos),
+                                     (38, 67, terms.joint_vel)):
+                state[:, start:end] = term.noise.func(state[:, start:end], term.noise)
+        state[:, 3:6] *= 0.2
+        state[:, 38:67] *= 0.05
+        state[:, 67:96].clamp_(-10.0, 10.0)
+        return state
+
+    def _actor_state_for_student(self, state, default_joint_pos, default_joint_vel):
+        if self.wys_actor_encoding:
+            return self._wys_actor_state(state, default_joint_pos, default_joint_vel)
+        if self.actor_state_noise:
+            return self._corrupt_body_state(state)
         return state

@@ -1,0 +1,197 @@
+{
+  "task": "FPM-G1-WYS-DR-v0",
+  "actor_encoding": "wys_rel_v1",
+  "mode": "elev_support",
+  "teacher": "/workspace/StepJEPA/stepjepa/weights/wys_teacher/model_30000.pt",
+  "teacher_frozen": true,
+  "reconstructor": "/workspace/StepJEPA/deploy/stepjepa/weights/bev_sru_checkpoint.pt",
+  "reconstructor_frozen": true,
+  "num_envs": 1024,
+  "stage1_iterations": 3000,
+  "stage1_checkpoint": null,
+  "stage2_resume": null,
+  "warm_start_stage2": null,
+  "stage2_iterations": 3000,
+  "stage2_restart_after": 1000,
+  "teacher_corruption": false,
+  "foothold_scan_randomization": {
+    "noise": false,
+    "xy_drift_m": [
+      0.0,
+      0.0
+    ],
+    "z_drift_m": [
+      0.0,
+      0.0
+    ]
+  },
+  "student_domain_randomization": {
+    "actor_state_noise": false,
+    "wys_observation_noise": true,
+    "wys_actor_encoding": true,
+    "ranges": {
+      "lin_vel": [
+        -0.15,
+        0.15
+      ],
+      "lin_vel_spike_probability": 0.0001,
+      "lin_vel_spike_amplitude": 5.0,
+      "ang_vel": [
+        -0.2,
+        0.2
+      ],
+      "ang_vel_spike_probability": 0.0001,
+      "ang_vel_spike_amplitude": 10.0,
+      "projected_gravity": [
+        -0.05,
+        0.05
+      ],
+      "joint_pos": [
+        -0.01,
+        0.01
+      ],
+      "joint_vel": [
+        -1.5,
+        1.5
+      ],
+      "post_scale": {
+        "ang_vel": 0.2,
+        "joint_vel": 0.05
+      }
+    },
+    "action_delay_steps": 0,
+    "camera_jitter": false,
+    "closed_loop_state_clean": true
+  },
+  "physical_domain_randomization": {
+    "material_friction": true,
+    "mass_scale": [
+      0.8,
+      1.2
+    ],
+    "com_offset_m": [
+      -0.05,
+      0.05
+    ],
+    "joint_default_offset_rad": [
+      -0.01,
+      0.01
+    ],
+    "joint_friction": [
+      -0.05,
+      0.05
+    ],
+    "pelvis_constant_force_n": [
+      -7.0,
+      7.0
+    ],
+    "static_friction": [
+      0.3,
+      1.6
+    ],
+    "dynamic_friction": [
+      0.3,
+      1.2
+    ],
+    "restitution": [
+      0.0,
+      0.5
+    ],
+    "actuator_pd_gain_scale": [
+      0.95,
+      1.05
+    ],
+    "damping_scale": [
+      0.95,
+      1.05
+    ],
+    "push_interval_s": [
+      4.0,
+      4.0
+    ],
+    "push_velocity": {
+      "x": [
+        -0.5,
+        0.5
+      ],
+      "y": [
+        -0.5,
+        0.5
+      ],
+      "z": [
+        -0.2,
+        0.2
+      ],
+      "roll": [
+        -0.52,
+        0.52
+      ],
+      "pitch": [
+        -0.52,
+        0.52
+      ],
+      "yaw": [
+        -0.78,
+        0.78
+      ]
+    },
+    "action_rate_l2": -0.01,
+    "gravity_assist": false,
+    "gravity_offset_curriculum": false
+  },
+  "rollout_steps_per_env": 24,
+  "seed": 411,
+  "terrain_names": [
+    "pyramid_stairs",
+    "pyramid_stairs_inv",
+    "boxes",
+    "random_rough",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope_inv",
+    "flat",
+    "stepping_stones",
+    "pit"
+  ],
+  "training_terrain_registry": "fpm.terrains.TRAINING_TERRAINS_CFG",
+  "ood_terrain_training": false,
+  "corridor_wall_training": false,
+  "strip_occlusion_probability": 0.5,
+  "strip_area_fraction": 0.5,
+  "command_fractions": {
+    "standing": 0.02,
+    "turning": 0.02
+  },
+  "command_ranges": {
+    "lin_vel_x": [
+      0.0,
+      1.0
+    ],
+    "lin_vel_y": [
+      -0.2,
+      0.2
+    ],
+    "ang_vel_z": [
+      -1.0,
+      1.0
+    ],
+    "heading_command": false
+  },
+  "stage1": {
+    "name": "risk_takeover_DAgger_plus_critic_GAE",
+    "risk_enter": 0.8,
+    "risk_release": 0.35,
+    "hold_steps": 8,
+    "release_steps": 4,
+    "student_fraction": 0.2,
+    "learning_rate": 0.0003,
+    "minibatch_size": 512
+  },
+  "stage2": {
+    "name": "GuideWalk_teacher_anchored_PPO",
+    "bc_weight": 2.0,
+    "action_std_initial": 0.15,
+    "action_std_max": 0.2,
+    "entropy_coef": 0.001,
+    "learning_rate": 5e-05
+  }
+}

@@ -14,7 +14,8 @@ from fpm.vecenv import FiniteRslRlVecEnvWrapper
 def make_env_and_policy(
     task: str, env_cfg, agent_cfg, checkpoint: str, device: str | None = None, *,
     render_mode=None, bev_checkpoint=None, closed_loop_mode=None,
-    actor_state_noise=False, action_delay_steps=0, camera_jitter=False,
+    actor_state_noise=False, wys_observation_noise=False, wys_actor_encoding=False,
+    action_delay_steps=0, camera_jitter=False,
 ):
     run_dir = os.path.dirname(os.path.abspath(checkpoint))
     env_cfg.log_dir = run_dir
@@ -39,7 +40,9 @@ def make_env_and_policy(
         wrapper = ElevPolicyEnv
         options = dict(
             bev_checkpoint=bev_checkpoint, closed_loop_mode=closed_loop_mode,
-            actor_state_noise=actor_state_noise, action_delay_steps=action_delay_steps,
+            actor_state_noise=actor_state_noise, wys_observation_noise=wys_observation_noise,
+            wys_actor_encoding=wys_actor_encoding,
+            action_delay_steps=action_delay_steps,
             camera_jitter=camera_jitter,
         )
     env = wrapper(gym.make(task, cfg=env_cfg, render_mode=render_mode), clip_actions=agent_cfg.clip_actions, **options)

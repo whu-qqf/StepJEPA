@@ -20,8 +20,15 @@ def sha256(path):
 
 
 class Actor(nn.Module):
-    def __init__(self):
+    def __init__(self, encoding="raw"):
         super().__init__()
+        if encoding not in ("raw", "wys_rel_v1"):
+            raise ValueError(f"Unknown actor encoding: {encoding!r}")
+        self.encoding = encoding
+        if encoding == "wys_rel_v1":
+            from deploy.g1 import Q0
+
+            self.register_buffer("q0", torch.tensor(Q0), persistent=False)
         self.actor = nn.Sequential(
             nn.Linear(299, 512), nn.ELU(),
             nn.Linear(512, 256), nn.ELU(),
@@ -30,6 +37,15 @@ class Actor(nn.Module):
         )
 
     def forward(self, observation):
+        # Both runtimes send raw state. Encode only the actor's copy, using
+        # nominal G1 joint positions and zero default joint velocities.
+        if self.encoding == "wys_rel_v1":
+            observation = torch.cat((
+                observation[..., :3], observation[..., 3:6] * 0.2,
+                observation[..., 6:9], observation[..., 9:38] - self.q0,
+                observation[..., 38:67] * 0.05, observation[..., 67:96].clamp(-10, 10),
+                observation[..., 96:],
+            ), dim=-1)
         return self.actor(observation)
 
 
@@ -66,7 +82,9 @@ def main():
         raise ValueError("Expected an elev_support Stage 2 checkpoint with a positive iteration")
     if student.get("critic_dim") != 894:
         raise ValueError(f"Unexpected critic observation size: {student.get('critic_dim')}")
-    actor = Actor().eval()
+    repository = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(repository))
+    actor = Actor(student.get("actor_encoding", "raw")).eval()
     actor_state = {key: value for key, value in student["model"].items() if key.startswith("actor.")}
     actor.load_state_dict(actor_state, strict=True)
     actor_example = torch.zeros(1, 299)
@@ -74,7 +92,6 @@ def main():
     actor_path = args.output / "actor.ts"
     actor_script.save(str(actor_path))
 
-    repository = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(repository / "stepjepa"))
     from fpm.bev_sru import load_frozen_bev
 
@@ -116,6 +133,8 @@ def main():
         "student_stage": stage,
         "student_iteration": iteration,
         "student_observation_dim": 299,
+        "actor_encoding": actor.encoding,
+        "actor_torchscript_input": "raw",
         "action_dim": 29,
         "critic_observation_dim": 894,
         "depth_frames": 8,
