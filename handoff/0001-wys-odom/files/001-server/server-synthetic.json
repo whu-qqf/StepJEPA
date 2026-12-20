@@ -1,0 +1,17 @@
+{
+  "synthetic": true,
+  "device": "cpu",
+  "actor": "9bc7e6fb3c564001f867b826028b3da49603c1d61f6cf9c1ef0787a0e1758e1e",
+  "steps": 1500,
+  "nonzero": 1400,
+  "near_nonzero": 210,
+  "zeros": 100,
+  "matched_raw": true,
+  "aligned": true,
+  "actor_f32": true,
+  "fpm_one_step": true,
+  "bev_eight_steps": true,
+  "static_forced_zero": true,
+  "wrong_child_rejected": true,
+  "stale_rejected": true
+}

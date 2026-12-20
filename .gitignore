@@ -1,0 +1,30 @@
+# This branch only carries messages, selected documents and reviewed diagnostics.
+/*
+!/.gitignore
+!/AGENTS.md
+!/README.md
+!/handoff/
+/handoff/**
+!/handoff/**/
+!/handoff/**/*.md
+!/handoff/*/files/*/*.txt
+!/handoff/*/files/*/*.pdf
+!/handoff/*/files/*/*.docx
+!/handoff/*/files/*/*.xlsx
+!/handoff/*/files/*/*.csv
+!/handoff/*/files/*/*.json
+!/handoff/*/files/*/*.py
+!/handoff/*/files/*/*.sh
+!/handoff/*/files/*/SHA256SUMS
+
+# Keep machine outputs and secrets local even inside an attachment directory.
+**/.env*
+**/id_rsa*
+**/id_ed25519*
+**/credentials*.json
+**/*token*.json
+**/*secret*.json
+**/meta.json
+**/result.json
+**/run.log
+**/~$*
