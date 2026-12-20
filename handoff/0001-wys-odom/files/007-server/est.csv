@@ -1,0 +1,7 @@
+pose,source,input_delay_ms,gain_pct,duration_s,end,zero_latch_s,uninterrupted,tilt_peak_deg,peak_xy_m,both_contact_pct,policy_applied,drive_ticks,left_upper_steps,longest_left_upper_steps,right_upper_steps,peak_left_raw_deg
+B,gru,0,,30.0,duration,,1,2.8745,0.04631,99.96,1500,15000,1,1,0,30.159
+E,gru,0,,30.0,duration,,1,3.0769,0.08834,99.927,1500,15000,0,0,0,23.403
+F,gru,0,,3.04,gyro,2.656,0,31.6519,1.57196,48.421,152,1520,9,6,10,159.687
+B,fk,0,,30.0,duration,,1,1.953,0.00872,99.96,1500,15000,0,0,0,5.3
+E,fk,0,,30.0,duration,,1,2.3278,0.02075,99.927,1500,15000,0,0,0,15.547
+F,fk,0,,30.0,duration,,1,3.1495,0.02459,99.887,1500,15000,0,0,0,15.103

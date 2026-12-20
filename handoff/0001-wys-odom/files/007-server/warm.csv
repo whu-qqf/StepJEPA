@@ -1,0 +1,4 @@
+pose,source,input_delay_ms,gain_pct,duration_s,end,zero_latch_s,uninterrupted,tilt_peak_deg,peak_xy_m,both_contact_pct,policy_applied,drive_ticks,left_upper_steps,longest_left_upper_steps,right_upper_steps,peak_left_raw_deg
+B,gru,0,,30.0,duration,,1,2.8745,0.04631,99.96,1500,15000,1,1,0,30.159
+E,gru,0,,3.254,tilt,2.892,0,34.3264,1.46865,53.35,162,1627,7,7,3,99.202
+F,gru,0,,3.348,tilt,2.18,0,33.8686,1.99483,40.621,167,1674,6,6,19,68.465
