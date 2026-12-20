@@ -404,6 +404,11 @@ class FpmEnvCfg_WYS_DR(FpmEnvCfg_TRAIN):
             "roll": (-0.52, 0.52), "pitch": (-0.52, 0.52), "yaw": (-0.78, 0.78),
         }
         self.rewards.action_rate_l2.weight = -0.01
+        # Train the policy through standing, acceleration, cruising, and
+        # stopping transitions instead of holding one command for the whole
+        # 40-second episode.
+        self.commands.base_velocity.resampling_time_range = (6.0, 10.0)
+        self.commands.base_velocity.rel_standing_envs = 0.10
 
 
 @configclass

@@ -32,6 +32,8 @@ parser.add_argument("--action-delay-steps", type=int, default=0,
                     help="Randomize execution delay uniformly from zero through this many control steps")
 parser.add_argument("--camera-jitter", action="store_true",
                     help="Reserved; currently rejected until camera calibration ranges are specified")
+parser.add_argument("--student-symmetry-augmentation", action="store_true",
+                    help="Augment student and critic minibatches with the G1 left-right mirror")
 checkpoints = parser.add_mutually_exclusive_group()
 checkpoints.add_argument("--stage1-checkpoint", type=Path, help="Start PPO from a trained Stage 1 policy")
 checkpoints.add_argument("--stage2-resume", type=Path, help="Continue PPO from --stage2-restart-after")
@@ -120,6 +122,11 @@ from isaaclab_tasks.utils import load_cfg_from_registry
 
 from common import make_env_and_policy
 from fpm.guidewalk_policy import GuideWalkActorCritic
+from fpm.student_symmetry import (
+    mirror_actions,
+    mirror_critic_observation,
+    mirror_student_observation,
+)
 from fpm.teacher_takeover import TeacherTakeover
 from fpm.terrains import TRAINING_TERRAINS_CFG
 
@@ -150,7 +157,19 @@ def compute_gae(rewards, dones, values, last_value, gamma=GAMMA, lam=LAMBDA):
     return returns, returns - values
 
 
-def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, returns, batch_size):
+def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, returns, batch_size,
+                  mode, symmetry=False):
+    if symmetry:
+        mirrored_student = mirror_student_observation(student_obs, mode)
+        mirrored_critic = mirror_critic_observation(critic_obs)
+        mirrored_teacher = mirror_actions(teacher_actions)
+        student_obs = torch.cat((student_obs, mirrored_student), dim=0)
+        critic_obs = torch.cat((critic_obs, mirrored_critic), dim=0)
+        teacher_actions = torch.cat((teacher_actions, mirrored_teacher), dim=0)
+        returns = torch.cat((returns, returns), dim=0)
+        # Keep the same number of optimizer steps per Stage 1 iteration while
+        # doubling examples in each minibatch.
+        batch_size *= 2
     order = torch.randperm(len(student_obs), device=student_obs.device)
     bc_values, value_values = [], []
     for indices in order.split(batch_size):
@@ -172,7 +191,25 @@ def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, r
 
 
 def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_prob,
-                  old_values, advantages, returns, teacher_actions, epochs=5, mini_batches=4):
+                  old_values, advantages, returns, teacher_actions, mode, symmetry=False,
+                  epochs=5, mini_batches=4):
+    if symmetry:
+        mirrored_student = mirror_student_observation(student_obs, mode)
+        mirrored_critic = mirror_critic_observation(critic_obs)
+        mirrored_actions = mirror_actions(actions)
+        with torch.no_grad():
+            mirrored_obs = make_observations(mirrored_student, mirrored_critic)
+            mirrored_distribution = policy.distribution(mirrored_obs)
+            mirrored_old_log_prob = mirrored_distribution.log_prob(mirrored_actions).sum(-1)
+            mirrored_old_values = policy.value(mirrored_obs).squeeze(-1)
+        student_obs = torch.cat((student_obs, mirrored_student), dim=0)
+        critic_obs = torch.cat((critic_obs, mirrored_critic), dim=0)
+        actions = torch.cat((actions, mirrored_actions), dim=0)
+        old_log_prob = torch.cat((old_log_prob, mirrored_old_log_prob), dim=0)
+        old_values = torch.cat((old_values, mirrored_old_values), dim=0)
+        advantages = torch.cat((advantages, advantages), dim=0)
+        returns = torch.cat((returns, returns), dim=0)
+        teacher_actions = torch.cat((teacher_actions, mirror_actions(teacher_actions)), dim=0)
     advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + 1e-8)
     batch_count = len(student_obs)
     batch_size = batch_count // mini_batches
@@ -306,6 +343,8 @@ def main():
         "strip_occlusion_probability": .5,
         "strip_area_fraction": .5,
         "command_fractions": {"standing": command.rel_standing_envs, "turning": command.rel_turning_envs},
+        "command_resampling_time_s": list(command.resampling_time_range),
+        "student_symmetry_augmentation": args.student_symmetry_augmentation,
         "command_ranges": {"lin_vel_x": [0.0, 1.0], "lin_vel_y": [-0.2, 0.2],
                            "ang_vel_z": [-1.0, 1.0], "heading_command": False},
         "stage1": {"name": "risk_takeover_DAgger_plus_critic_GAE", "risk_enter": args.risk_enter,
@@ -493,7 +532,8 @@ def main():
                                      data["last_value"])
             bc_loss, value_loss = update_stage1(policy, optimizer, flat_student, flat_critic,
                                                 flat_teacher, returns.flatten(),
-                                                batch_size=args.stage1_batch_size)
+                                                batch_size=args.stage1_batch_size, mode=args.mode,
+                                                symmetry=args.student_symmetry_augmentation)
             row = {"stage": 1, "iteration": iteration, "bc_loss": bc_loss,
                    "value_loss": value_loss, "mean_reward": data["mean_reward"],
                    "takeover_fraction": data["takeover_fraction"],
@@ -520,7 +560,8 @@ def main():
             flat = lambda key: data[key].flatten(0, 1)
             metrics = update_stage2(policy, optimizer, flat("student"), flat("critic"),
                                     flat("actions"), flat("log_prob"), flat("values"),
-                                    advantages.flatten(), returns.flatten(), flat("teacher"))
+                                    advantages.flatten(), returns.flatten(), flat("teacher"), args.mode,
+                                    symmetry=args.student_symmetry_augmentation)
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
             row = {"stage": 2, "iteration": iteration, **metrics,
                    "mean_reward": data["mean_reward"], "mean_ep_len": mean_len,
