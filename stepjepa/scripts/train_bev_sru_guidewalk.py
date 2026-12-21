@@ -139,6 +139,10 @@ LAMBDA = .95
 PPO_CLIP = .2
 BC_WEIGHT = args.stage2_bc_weight
 ENTROPY_COEF = args.stage2_entropy_coef
+STAGE2_LOG_RATIO_CLIP = 2.0
+STAGE2_APPROX_KL_LIMIT = .03
+STAGE2_ACTION_STD_MIN = .10
+STAGE2_SYM_LOSS_WEIGHT = 1.0
 
 
 def make_observations(student, critic):
@@ -193,27 +197,28 @@ def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, r
 def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_prob,
                   old_values, advantages, returns, teacher_actions, mode, symmetry=False,
                   epochs=5, mini_batches=4):
+    mirrored_student = mirrored_critic = mirrored_teacher = None
+    mirrored_old_values = None
     if symmetry:
-        mirrored_student = mirror_student_observation(student_obs, mode)
-        mirrored_critic = mirror_critic_observation(critic_obs)
-        mirrored_actions = mirror_actions(actions)
-        with torch.no_grad():
-            mirrored_obs = make_observations(mirrored_student, mirrored_critic)
-            mirrored_distribution = policy.distribution(mirrored_obs)
-            mirrored_old_log_prob = mirrored_distribution.log_prob(mirrored_actions).sum(-1)
-            mirrored_old_values = policy.value(mirrored_obs).squeeze(-1)
-        student_obs = torch.cat((student_obs, mirrored_student), dim=0)
-        critic_obs = torch.cat((critic_obs, mirrored_critic), dim=0)
-        actions = torch.cat((actions, mirrored_actions), dim=0)
-        old_log_prob = torch.cat((old_log_prob, mirrored_old_log_prob), dim=0)
-        old_values = torch.cat((old_values, mirrored_old_values), dim=0)
-        advantages = torch.cat((advantages, advantages), dim=0)
-        returns = torch.cat((returns, returns), dim=0)
-        teacher_actions = torch.cat((teacher_actions, mirror_actions(teacher_actions)), dim=0)
+        mirrored_teacher = mirror_actions(teacher_actions)
     advantages = (advantages - advantages.mean()) / (advantages.std(unbiased=False) + 1e-8)
     batch_count = len(student_obs)
     batch_size = batch_count // mini_batches
-    totals = {key: [] for key in ("ppo_loss", "bc_loss", "value_loss")}
+    if symmetry:
+        # Cache mirror-side value baselines from the pre-update critic for
+        # PPO's clipped value objective without retaining a full mirror batch.
+        mirrored_old_values = torch.empty_like(old_values)
+        with torch.no_grad():
+            for start in range(0, batch_count, batch_size):
+                batch_ids = torch.arange(start, min(start + batch_size, batch_count),
+                                          device=student_obs.device)
+                mirrored_obs = make_observations(
+                    mirror_student_observation(student_obs[batch_ids], mode),
+                    mirror_critic_observation(critic_obs[batch_ids]),
+                )
+                mirrored_old_values[batch_ids] = policy.value(mirrored_obs).squeeze(-1)
+    totals = {key: [] for key in ("ppo_loss", "bc_loss", "value_loss", "sym_loss", "approx_kl")}
+    stop_updates = False
     for _ in range(epochs):
         indices = torch.randperm(batch_count, device=student_obs.device)[:batch_size * mini_batches]
         for batch_ids in indices.split(batch_size):
@@ -221,7 +226,8 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
             distribution = policy.distribution(obs)
             log_prob = distribution.log_prob(actions[batch_ids]).sum(-1)
             entropy = distribution.entropy().sum(-1).mean()
-            log_ratio = (log_prob - old_log_prob[batch_ids]).clamp(-5.0, 5.0)
+            log_diff = log_prob - old_log_prob[batch_ids]
+            log_ratio = log_diff.clamp(-STAGE2_LOG_RATIO_CLIP, STAGE2_LOG_RATIO_CLIP)
             ratio = log_ratio.exp()
             surrogate = -advantages[batch_ids] * ratio
             clipped = -advantages[batch_ids] * ratio.clamp(1 - PPO_CLIP, 1 + PPO_CLIP)
@@ -232,8 +238,30 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 (value - returns[batch_ids]).square(),
                 (clipped_value - returns[batch_ids]).square(),
             ).mean()
-            bc_loss = (distribution.mean - teacher_actions[batch_ids]).square().mean()
-            loss = ppo_loss + value_loss - ENTROPY_COEF * entropy + BC_WEIGHT * bc_loss
+            if symmetry:
+                mirrored_student = mirror_student_observation(student_obs[batch_ids], mode)
+                mirrored_critic = mirror_critic_observation(critic_obs[batch_ids])
+                mirrored_obs = make_observations(mirrored_student, mirrored_critic)
+                mirrored_mean = policy.mean(mirrored_obs)
+                mirrored_value = policy.value(mirrored_obs).squeeze(-1)
+                bc_loss = 0.5 * (
+                    (distribution.mean - teacher_actions[batch_ids]).square().mean()
+                    + (mirrored_mean - mirrored_teacher[batch_ids]).square().mean()
+                )
+                sym_loss = (mirrored_mean - mirror_actions(distribution.mean)).square().mean()
+                mirrored_clipped_value = mirrored_old_values[batch_ids] + (
+                    mirrored_value - mirrored_old_values[batch_ids]
+                ).clamp(-PPO_CLIP, PPO_CLIP)
+                mirrored_value_loss = torch.maximum(
+                    (mirrored_value - returns[batch_ids]).square(),
+                    (mirrored_clipped_value - returns[batch_ids]).square(),
+                ).mean()
+                value_loss = 0.5 * (value_loss + mirrored_value_loss)
+            else:
+                bc_loss = (distribution.mean - teacher_actions[batch_ids]).square().mean()
+                sym_loss = ppo_loss.new_zeros(())
+            loss = (ppo_loss + value_loss - ENTROPY_COEF * entropy + BC_WEIGHT * bc_loss
+                    + STAGE2_SYM_LOSS_WEIGHT * sym_loss)
             if not torch.isfinite(loss):
                 raise RuntimeError("Non-finite Stage 2 loss")
             optimizer.zero_grad(set_to_none=True)
@@ -241,10 +269,34 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
             torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0, error_if_nonfinite=True)
             optimizer.step()
             with torch.no_grad():
-                policy.log_std.clamp_(max=math.log(args.stage2_action_std_max))
+                policy.log_std.clamp_(min=math.log(STAGE2_ACTION_STD_MIN),
+                                      max=math.log(args.stage2_action_std_max))
             totals["ppo_loss"].append(ppo_loss.detach())
             totals["bc_loss"].append(bc_loss.detach())
             totals["value_loss"].append(value_loss.detach())
+            totals["sym_loss"].append(sym_loss.detach())
+            with torch.no_grad():
+                updated_log_prob = policy.distribution(obs).log_prob(actions[batch_ids]).sum(-1)
+                minibatch_kl = (old_log_prob[batch_ids] - updated_log_prob).mean()
+            totals["approx_kl"].append(minibatch_kl)
+            if minibatch_kl.item() > STAGE2_APPROX_KL_LIMIT:
+                stop_updates = True
+                break
+        if stop_updates:
+            break
+        with torch.no_grad():
+            final_log_probs = []
+            for start in range(0, batch_count, batch_size):
+                batch_ids = torch.arange(start, min(start + batch_size, batch_count),
+                                          device=student_obs.device)
+                obs = make_observations(student_obs[batch_ids], critic_obs[batch_ids])
+                final_log_probs.append(
+                    policy.distribution(obs).log_prob(actions[batch_ids]).sum(-1)
+                )
+            approx_kl = (old_log_prob - torch.cat(final_log_probs)).mean()
+        totals["approx_kl"].append(approx_kl)
+        if approx_kl.item() > STAGE2_APPROX_KL_LIMIT:
+            break
     return {key: torch.stack(value).mean().item() for key, value in totals.items()}
 
 
@@ -354,8 +406,12 @@ def main():
                    "learning_rate": 3e-4, "minibatch_size": args.stage1_batch_size},
         "stage2": {"name": "GuideWalk_teacher_anchored_PPO", "bc_weight": BC_WEIGHT,
                    "action_std_initial": args.stage2_action_std,
+                   "action_std_min": STAGE2_ACTION_STD_MIN,
                    "action_std_max": args.stage2_action_std_max,
-                   "entropy_coef": ENTROPY_COEF, "learning_rate": args.stage2_learning_rate},
+                   "entropy_coef": ENTROPY_COEF, "learning_rate": args.stage2_learning_rate,
+                   "log_ratio_clip": STAGE2_LOG_RATIO_CLIP,
+                   "approx_kl_early_stop": STAGE2_APPROX_KL_LIMIT,
+                   "symmetry_loss_weight": STAGE2_SYM_LOSS_WEIGHT},
     }
     if not config_path.exists():
         config_path.write_text(json.dumps(config, indent=2) + "\n")
