@@ -30,3 +30,17 @@ class TurnInPlaceVelocityCommand(UniformVelocityCommand):
 class TurnInPlaceVelocityCommandCfg(UniformVelocityCommandCfg):
     class_type: type = TurnInPlaceVelocityCommand
     rel_turning_envs: float = 0.0
+
+
+class StraightCoverageCommand(TurnInPlaceVelocityCommand):
+    def __init__(self, cfg, env):
+        from fpm.straight import CoverageSampler, check_layout
+        from fpm.terrains.generator import StraightTerrainGenerator
+
+        super().__init__(cfg, env)
+        assert not cfg.heading_command and cfg.rel_heading_envs == 0.
+        flat, self.layout = check_layout(env.scene.terrain, StraightTerrainGenerator.generated)
+        self.sampler = CoverageSampler(flat)
+
+    def _resample_command(self, env_ids):
+        self.sampler.resample(self, env_ids)

@@ -32,6 +32,7 @@ parser.add_argument("--action-delay-steps", type=int, default=0,
                     help="Randomize execution delay uniformly from zero through this many control steps")
 parser.add_argument("--camera-jitter", action="store_true",
                     help="Reserved; currently rejected until camera calibration ranges are specified")
+parser.add_argument("--straight-coverage", action="store_true")
 parser.add_argument("--student-symmetry-augmentation", action="store_true",
                     help="Augment student and critic minibatches with the G1 left-right mirror")
 checkpoints = parser.add_mutually_exclusive_group()
@@ -325,7 +326,19 @@ def main():
     command.ranges.lin_vel_y = (-0.2, 0.2)
     command.ranges.ang_vel_z = (-1.0, 1.0)
     cfg.observations.policy.enable_corruption = False
-    terrain = deepcopy(TRAINING_TERRAINS_CFG)
+    if args.straight_coverage:
+        from fpm.straight import BINS, columns, training_copy
+        from fpm.straight_diagnostics import StraightDiagnostics
+        from fpm.terrains.generator import StraightTerrainGenerator
+        from fpm.mdp.commands import StraightCoverageCommand
+
+        original = columns(TRAINING_TERRAINS_CFG)
+        print("[ORIGINAL]", original, [original.count(k) for k in TRAINING_TERRAINS_CFG.sub_terrains], flush=True)
+        terrain = training_copy(TRAINING_TERRAINS_CFG, True)
+        terrain.class_type = StraightTerrainGenerator
+        command.class_type = StraightCoverageCommand
+    else:
+        terrain = deepcopy(TRAINING_TERRAINS_CFG)
     terrain.seed = seed
     cfg.scene.terrain.terrain_generator = terrain
     terrain_names = list(terrain.sub_terrains)
@@ -423,6 +436,10 @@ def main():
                    "approx_kl_early_stop": STAGE2_APPROX_KL_LIMIT,
                    "symmetry_loss_weight": STAGE2_SYM_LOSS_WEIGHT},
     }
+    if args.straight_coverage:
+        config.update(straight_coverage=True, terrain_columns=columns(terrain), terrain_rows=terrain.num_rows,
+                      command_fractions={name: p for name, p, _, _ in BINS},
+                      vx_ranges={name: [lo, hi] for name, _, lo, hi in BINS})
     if not config_path.exists():
         config_path.write_text(json.dumps(config, indent=2) + "\n")
 
@@ -436,6 +453,12 @@ def main():
         camera_jitter=args.camera_jitter,
     )
     try:
+        diag = None
+        if args.straight_coverage:
+            diag = StraightDiagnostics(env.unwrapped, args.output / "straight_diagnostics.jsonl")
+            diag.attach(env.unwrapped.termination_manager)
+            (args.output / f"layout_{args.phase}.json").write_text(json.dumps(diag.term.layout, indent=2))
+
         obs = env.get_observations()
         if args.smoke and args.wys_observation_noise:
             # Compare clean encoding to the corresponding WYS terms in StepJEPA order.
@@ -492,6 +515,8 @@ def main():
             for _ in range(60):
                 with torch.inference_mode():
                     action = teacher(obs)
+                    if diag:
+                        diag.prepare(action, torch.ones_like(diag.age, dtype=torch.bool))
                     obs, _, _, _ = env.step(action)
                 if env.alignment_diagnostics is not None:
                     break
@@ -516,6 +541,9 @@ def main():
             (args.output / "training.jsonl").touch()
             print("[INFO] Alignment-only run complete. No policy optimizer was stepped.", flush=True)
             return
+
+        if diag:
+            diag.flush(0, 0)
 
         def rollout(stage):
             nonlocal obs
@@ -544,6 +572,8 @@ def main():
                     student_rows.append(obs["student"].clone())
                     critic_rows.append(obs["critic"].clone())
                     targets.append(target.clone())
+                if diag:
+                    diag.prepare(action, execute_teacher if stage == 1 else None)
                 obs, reward, done, extras = env.step(action)
                 reward = reward.reshape(-1)
                 done = done.reshape(-1).bool()
@@ -614,6 +644,8 @@ def main():
             log_stream.write(json.dumps(row) + "\n")
             log_stream.flush()
             if iteration == 1 or iteration % 10 == 0 or iteration == iterations_stage1:
+                if diag:
+                    diag.flush(row["stage"], iteration)
                 print(row, flush=True)
 
         if args.phase == "distill":
@@ -644,6 +676,8 @@ def main():
                 save_checkpoint(policy, obs, stage=2, iteration=iteration, name=name)
                 print(f"[CHECKPOINT] saved {name}", flush=True)
             if iteration == start_iteration + 1 or iteration % 10 == 0 or iteration == stop_iteration:
+                if diag:
+                    diag.flush(row["stage"], iteration)
                 print(row, flush=True)
 
         log_stream.close()

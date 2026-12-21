@@ -51,3 +51,14 @@ class SeededTerrainGenerator(TerrainGenerator):
 @configclass
 class SeededTerrainGeneratorCfg(TerrainGeneratorCfg):
     class_type: type = SeededTerrainGenerator
+
+
+class StraightTerrainGenerator(SeededTerrainGenerator):
+    generated = {}
+
+    def _add_sub_terrain(self, mesh, origin, row, col, sub_terrain_cfg):
+        name = next(k for k, v in self.cfg.sub_terrains.items() if v is sub_terrain_cfg)
+        if row == 0:
+            self.generated[col] = name
+        assert self.generated[col] == name
+        super()._add_sub_terrain(mesh, origin, row, col, sub_terrain_cfg)
