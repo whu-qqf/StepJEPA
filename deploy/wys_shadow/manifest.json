@@ -27,8 +27,8 @@
   ],
   "weights": {
     "actor.ts": {
-      "bytes": 1292041,
-      "sha256": "9bc7e6fb3c564001f867b826028b3da49603c1d61f6cf9c1ef0787a0e1758e1e"
+      "bytes": 1292187,
+      "sha256": "0257210d7579b441b9bae5188980ae8794fb332f99835cfe05276f0a6cda1600"
     },
     "bev_sru.ts": {
       "bytes": 930617,
@@ -44,14 +44,16 @@
     }
   },
   "sources": {
-    "student": "elev_support Stage 2 checkpoint, iteration 3000",
+    "student": "B: WYS Full DR symmetry + resampling, elev_support Stage 2 iteration 3000",
     "reconstructor": "frozen warp-JEPA BEV-SRU checkpoint used by the student",
     "foothold_model": "paired WYS foot predictor TorchScript checkpoint",
     "bev_source": "BEV-SRU inference implementation bundled with StepJEPA"
   },
-  "training_commit": "2f017e7d392c96e41cf46965defc11f2ea854ad9",
+  "training_commit": "f6e0d8f4e04e44b6cc3c5d68636d58fc8282aaf1",
   "site_commit": "1f9270068884f29f5be77202c37b830c37697df0",
-  "checkpoint": "stepjepa/weights/wys_full_dr_3000_3000/elev_support/stage2_final.pt",
-  "checkpoint_sha256": "175bc8b53c0f51ee7a81d22f444aa1386a839b3d5e5fc4e3a383206c7474323c",
-  "reference_sha256": "5cb1af6871c1596cd6d85cb02cf7353f85d32cfb19e98822ca5f1ebddfdfb967"
+  "checkpoint": "stepjepa/weights/wys_full_dr_symmetry_resample_3000_3000/elev_support/stage2_final.pt",
+  "checkpoint_sha256": "bb76bd5a3dbf77a1f2217ecf4a8a646b907d9284c9b1cc97af46ba4f8b2a3e86",
+  "reference_sha256": "6e7182e389dfb3452b50f3946e16b4e52e283afe62de66f3b22047e4f3cbe632",
+  "candidate": "B",
+  "stage2_config_sha256": "3ed61a77d91cdd5c881c9521c6ff0cb509ed34e130d173b9ff3bf41fb07b549d"
 }

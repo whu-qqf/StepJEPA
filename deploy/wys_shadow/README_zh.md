@@ -1,33 +1,45 @@
-# Orin 静止影子验证 · WYS DR elev_support
+# Orin 静止影子验证 · B 组 WYS Full DR elev_support
 
-只验证 WYS Full DR 的 elev_support Stage 2 第 3000 轮。训练提交为 `2f017e7`，现场部署代码为 `1f92700`。候选 Actor 的 SHA256 为 `9bc7e6fb3c564001f867b826028b3da49603c1d61f6cf9c1ef0787a0e1758e1e`。训练权重、参考向量和四个运行时组件的身份见 `manifest.json`。训练得到的四组参考输出包含动作超出 ±10 的输入案例。模型接受原始 299 维观测，在 Actor 内部进行一次 `wys_rel_v1` 编码，输出 29 维动作。
+本包只验证 B 组镜像增强和指令重采样模型，Stage 2 第 3000 轮。权重提交为 `f6e0d8f`，现场代码固定为 `1f92700`。A 组的离线和影子记录不能用于本次验收。
+
+- 训练权重 SHA256 为 `bb76bd5a3dbf77a1f2217ecf4a8a646b907d9284c9b1cc97af46ba4f8b2a3e86`。
+- 候选 Actor SHA256 为 `0257210d7579b441b9bae5188980ae8794fb332f99835cfe05276f0a6cda1600`。
+- `manifest.json` 记录训练配置、参考向量和四个运行时组件的校验值。四组输出用训练端模型计算，其中一组历史动作覆盖 ±12。Actor 接收原始 299 维观测，内部只做一次 `wys_rel_v1` 编码，输出 29 维动作。不要在输入侧重复缩放。
+- 本次仅验证计算链路。固定前进指令仿真中仍观察到低速起步困难和偏航。禁止把本包接入电机控制。
 
 本目录独立于正式部署目录。以下操作只读取现场提交中的传感器、影子推理和预处理代码。不会调用电机控制、改变运动模式或启动训练。现场有控制或其他采集任务运行时不要执行。请保持原有支撑与防护，不要为测试让机器人动作。
 
 ## 1. 在 Orin 独立目录离线核验
 
-在 Bash 中执行。用交付方提供的完整提交号设置 `WYS_REV`。拉取前后现场代码均保留在 `1f92700`，无需 checkout、pull、合并、安装依赖或现场导出模型。
+先在独立目录提取候选包。用交接信中的 40 位交付提交号设置 `WYS_REV`，与训练权重提交区分。现场部署目录无需切换分支或拉取更新。
 
 ```bash
 (
 set -eo pipefail
-site=/workspace/unitree-jetson-container/StepJEPA-validation-cf13bfd
+umask 077
 rev=${WYS_REV:?Set the full delivery commit}
-git -C "$site" fetch --no-tags --no-recurse-submodules --no-write-fetch-head git@github.com:whu-qqf/StepJEPA.git "$rev"
-test "$(git -C "$site" rev-parse --verify "$rev^{commit}")" = "$rev"
-d=$(mktemp -d "$HOME/wys-elev.XXXXXXXX")
+d=$(mktemp -d "$HOME/wys-b-elev.XXXXXXXX")
 echo "WYS_RESULT_DIR=$d"
-git -C "$site" archive "$rev" deploy/wys_shadow | tar -x --strip-components=2 -C "$d"
+git clone --no-checkout --no-tags --single-branch --depth 1 --branch deploy-wys-b-elev-shadow git@github.com:whu-qqf/StepJEPA.git "$d/source"
+test "$(git -C "$d/source" rev-parse HEAD)" = "$rev"
+git -C "$d/source" archive "$rev" deploy/wys_shadow | tar -x --strip-components=2 -C "$d"
 printf '%s\n' "$rev" > "$d/delivery.txt"
-WYS_SITE_REPO="$site" bash "$d/run.sh" offline
+cd "$d"
+sha256sum -c SHA256SUMS
 )
 ```
 
-默认解释器为 `/opt/conda/envs/robomimic/bin/python`。可通过 `WYS_PYTHON`、`WYS_SITE_REPO` 和 `WYS_ENV_SH` 指定实际路径。仅使用已核验的现场环境。离线核验不启用 ROS、DDS、相机或 SDK2。它校验 SHA256、CPU 和实际运行时加载的 Actor，再运行 40 帧 CUDA 合成输入。检查退出码为 0、`WYS_ELEV_SUPPORT_OFFLINE_OK` 和 `offline.json`。失败请保留报错并停止。
+进入上面打印的 `WYS_RESULT_DIR`，核对交接信中的 `SHA256SUMS` 摘要，审阅脚本、现场代码版本和运行条件后执行离线检查。
+
+```bash
+bash run.sh offline
+```
+
+默认解释器为 `/opt/conda/envs/robomimic/bin/python`。可通过 `WYS_PYTHON`、`WYS_SITE_REPO` 和 `WYS_ENV_SH` 指定实际路径。仅使用已核验的现场环境。离线核验不启用 ROS、DDS、相机或 SDK2。它校验 SHA256、CPU 和实际运行时加载的 Actor，再运行 40 帧 CUDA 合成输入。确认结果中 `candidate` 为 `B`，检查退出码为 0、`WYS_ELEV_SUPPORT_OFFLINE_OK` 和 `offline.json`。失败请保留报错并停止。
 
 ## 2. 现场确认后仅做一次静止只读检查
 
-此步单独执行。保持全程静止。现场人员已确认支撑、防护、无人操作、无其他控制与采集时，才可设置 `SITE_STATIC_CONFIRMED=yes`。进入上一步打印的 `WYS_RESULT_DIR` 后执行下行。若复用的环境变量与默认路径不同，请继续指定相同路径。
+此步单独执行。保持全程静止。现场人员已确认支撑、防护、无人操作、无其他控制与采集时，才可设置 `SITE_STATIC_CONFIRMED=yes`。取得本次现场确认后，进入上一步打印的 `WYS_RESULT_DIR` 后执行下行。若复用的环境变量与默认路径不同，请继续指定相同路径。
 
 ```bash
 SITE_STATIC_CONFIRMED=yes bash run.sh shadow

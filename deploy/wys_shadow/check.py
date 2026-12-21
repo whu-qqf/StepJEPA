@@ -10,8 +10,8 @@ import time
 
 HERE = Path(__file__).resolve().parent
 WEIGHTS = HERE / "weights"
-CHECKPOINT = "175bc8b53c0f51ee7a81d22f444aa1386a839b3d5e5fc4e3a383206c7474323c"
-ACTOR = "9bc7e6fb3c564001f867b826028b3da49603c1d61f6cf9c1ef0787a0e1758e1e"
+CHECKPOINT = "bb76bd5a3dbf77a1f2217ecf4a8a646b907d9284c9b1cc97af46ba4f8b2a3e86"
+ACTOR = "0257210d7579b441b9bae5188980ae8794fb332f99835cfe05276f0a6cda1600"
 LIVE = [
     "-m",
     "deploy.orin_shadow",
@@ -62,6 +62,7 @@ def identity():
         signature == ["StepJEPA elev_support", 2, 3000, "wys_rel_v1", "raw", 299, 29],
         "Wrong model interface",
     )
+    require(info["candidate"] == "B", "Expected candidate B")
     require(info["checkpoint_sha256"] == CHECKPOINT, "Unexpected training checkpoint")
     require(
         digest(HERE / "reference.json") == info["reference_sha256"], "Bad reference"
@@ -73,6 +74,7 @@ def identity():
     for name, sha in hashes.items():
         require(sha == info["weights"][name]["sha256"], "Unexpected SHA256 for " + name)
     return dict(
+        candidate=info["candidate"],
         model=signature,
         site_commit=info["site_commit"],
         training_commit=info["training_commit"],
