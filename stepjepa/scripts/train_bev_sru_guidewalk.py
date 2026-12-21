@@ -217,9 +217,13 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                     mirror_critic_observation(critic_obs[batch_ids]),
                 )
                 mirrored_old_values[batch_ids] = policy.value(mirrored_obs).squeeze(-1)
-    totals = {key: [] for key in ("ppo_loss", "bc_loss", "value_loss", "sym_loss", "approx_kl")}
+    totals = {key: [] for key in (
+        "ppo_loss", "bc_loss", "bc_loss_orig", "bc_loss_mirror", "value_loss", "sym_loss", "approx_kl"
+    )}
     stop_updates = False
+    actual_ppo_epochs = 0
     for _ in range(epochs):
+        actual_ppo_epochs += 1
         indices = torch.randperm(batch_count, device=student_obs.device)[:batch_size * mini_batches]
         for batch_ids in indices.split(batch_size):
             obs = make_observations(student_obs[batch_ids], critic_obs[batch_ids])
@@ -244,10 +248,9 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 mirrored_obs = make_observations(mirrored_student, mirrored_critic)
                 mirrored_mean = policy.mean(mirrored_obs)
                 mirrored_value = policy.value(mirrored_obs).squeeze(-1)
-                bc_loss = 0.5 * (
-                    (distribution.mean - teacher_actions[batch_ids]).square().mean()
-                    + (mirrored_mean - mirrored_teacher[batch_ids]).square().mean()
-                )
+                bc_loss_orig = (distribution.mean - teacher_actions[batch_ids]).square().mean()
+                bc_loss_mirror = (mirrored_mean - mirrored_teacher[batch_ids]).square().mean()
+                bc_loss = 0.5 * (bc_loss_orig + bc_loss_mirror)
                 sym_loss = (mirrored_mean - mirror_actions(distribution.mean)).square().mean()
                 mirrored_clipped_value = mirrored_old_values[batch_ids] + (
                     mirrored_value - mirrored_old_values[batch_ids]
@@ -259,6 +262,8 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 value_loss = 0.5 * (value_loss + mirrored_value_loss)
             else:
                 bc_loss = (distribution.mean - teacher_actions[batch_ids]).square().mean()
+                bc_loss_orig = bc_loss
+                bc_loss_mirror = bc_loss.new_zeros(())
                 sym_loss = ppo_loss.new_zeros(())
             loss = (ppo_loss + value_loss - ENTROPY_COEF * entropy + BC_WEIGHT * bc_loss
                     + STAGE2_SYM_LOSS_WEIGHT * sym_loss)
@@ -273,6 +278,8 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                                       max=math.log(args.stage2_action_std_max))
             totals["ppo_loss"].append(ppo_loss.detach())
             totals["bc_loss"].append(bc_loss.detach())
+            totals["bc_loss_orig"].append(bc_loss_orig.detach())
+            totals["bc_loss_mirror"].append(bc_loss_mirror.detach())
             totals["value_loss"].append(value_loss.detach())
             totals["sym_loss"].append(sym_loss.detach())
             with torch.no_grad():
@@ -297,7 +304,10 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
         totals["approx_kl"].append(approx_kl)
         if approx_kl.item() > STAGE2_APPROX_KL_LIMIT:
             break
-    return {key: torch.stack(value).mean().item() for key, value in totals.items()}
+    return {
+        **{key: torch.stack(value).mean().item() for key, value in totals.items()},
+        "actual_ppo_epochs": actual_ppo_epochs,
+    }
 
 
 def main():
