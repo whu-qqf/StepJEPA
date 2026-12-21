@@ -1,0 +1,210 @@
+{
+  "recorded": {
+    "peak_deg": 132.6583,
+    "peak_frame": 1542,
+    "above_upper": 257,
+    "above_90": 21
+  },
+  "replay_max_abs": 0.0,
+  "events90": [
+    [
+      57,
+      67
+    ],
+    [
+      1537,
+      1546
+    ]
+  ],
+  "windows": {
+    "0:125": {
+      "recorded": {
+        "peak_deg": 130.6766,
+        "peak_frame": 63,
+        "above_upper": 22,
+        "above_90": 11
+      },
+      "recursive": {
+        "peak_deg": 130.6766,
+        "peak_frame": 63,
+        "above_upper": 22,
+        "above_90": 11,
+        "max_abs_action_error": 0.0
+      },
+      "knees_q0": {
+        "peak_deg": -11.8789,
+        "peak_frame": 52,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "zero_history": {
+        "peak_deg": -10.1077,
+        "peak_frame": 113,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "cap_left_history": {
+        "peak_deg": 49.917,
+        "peak_frame": 56,
+        "above_upper": 18,
+        "above_90": 0
+      },
+      "fixed_features": {
+        "peak_deg": -11.8203,
+        "peak_frame": 1,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "fixed_body": {
+        "peak_deg": 129.9711,
+        "peak_frame": 63,
+        "above_upper": 22,
+        "above_90": 11
+      },
+      "fixed_both": {
+        "peak_deg": -11.8084,
+        "peak_frame": 1,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "A_recorded_history": {
+        "peak_deg": 87.5475,
+        "peak_frame": 63,
+        "above_upper": 14,
+        "above_90": 0
+      },
+      "A_recursive": {
+        "peak_deg": -11.2154,
+        "peak_frame": 85,
+        "above_upper": 0,
+        "above_90": 0
+      }
+    },
+    "700:825": {
+      "recorded": {
+        "peak_deg": 40.8756,
+        "peak_frame": 758,
+        "above_upper": 6,
+        "above_90": 0
+      },
+      "recursive": {
+        "peak_deg": 40.8756,
+        "peak_frame": 758,
+        "above_upper": 6,
+        "above_90": 0,
+        "max_abs_action_error": 0.0
+      },
+      "knees_q0": {
+        "peak_deg": 21.0877,
+        "peak_frame": 702,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "zero_history": {
+        "peak_deg": -10.0908,
+        "peak_frame": 718,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "cap_left_history": {
+        "peak_deg": 34.6921,
+        "peak_frame": 757,
+        "above_upper": 7,
+        "above_90": 0
+      },
+      "fixed_features": {
+        "peak_deg": 10.5249,
+        "peak_frame": 716,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "fixed_body": {
+        "peak_deg": 34.7194,
+        "peak_frame": 778,
+        "above_upper": 10,
+        "above_90": 0
+      },
+      "fixed_both": {
+        "peak_deg": 9.6399,
+        "peak_frame": 716,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "A_recorded_history": {
+        "peak_deg": 17.9402,
+        "peak_frame": 759,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "A_recursive": {
+        "peak_deg": -5.4633,
+        "peak_frame": 700,
+        "above_upper": 0,
+        "above_90": 0
+      }
+    },
+    "1450:1600": {
+      "recorded": {
+        "peak_deg": 132.6583,
+        "peak_frame": 1542,
+        "above_upper": 26,
+        "above_90": 10
+      },
+      "recursive": {
+        "peak_deg": 132.6583,
+        "peak_frame": 1542,
+        "above_upper": 26,
+        "above_90": 10,
+        "max_abs_action_error": 0.0
+      },
+      "knees_q0": {
+        "peak_deg": 12.8803,
+        "peak_frame": 1453,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "zero_history": {
+        "peak_deg": -9.5615,
+        "peak_frame": 1535,
+        "above_upper": 0,
+        "above_90": 0
+      },
+      "cap_left_history": {
+        "peak_deg": 46.9966,
+        "peak_frame": 1537,
+        "above_upper": 24,
+        "above_90": 0
+      },
+      "fixed_features": {
+        "peak_deg": 125.9987,
+        "peak_frame": 1480,
+        "above_upper": 80,
+        "above_90": 59
+      },
+      "fixed_body": {
+        "peak_deg": 72.3804,
+        "peak_frame": 1564,
+        "above_upper": 10,
+        "above_90": 0
+      },
+      "fixed_both": {
+        "peak_deg": 127.0634,
+        "peak_frame": 1478,
+        "above_upper": 84,
+        "above_90": 64
+      },
+      "A_recorded_history": {
+        "peak_deg": 90.8493,
+        "peak_frame": 1543,
+        "above_upper": 13,
+        "above_90": 2
+      },
+      "A_recursive": {
+        "peak_deg": -9.9778,
+        "peak_frame": 1542,
+        "above_upper": 0,
+        "above_90": 0
+      }
+    }
+  }
+}
