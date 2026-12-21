@@ -1,0 +1,6 @@
+{
+  "student_raw_dim": 299,
+  "actor_feature_dim": 299,
+  "critic_dim": 894,
+  "actions": 29
+}
