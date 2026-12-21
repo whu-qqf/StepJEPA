@@ -1,0 +1,4 @@
+policy,pose,command,vx_cmd_mps,server_x_m,local_x_m,server_y_m,local_y_m,server_yaw_deg,local_yaw_deg,server_max_abs_dq,local_max_abs_dq,server_strict_event,local_strict_event
+B,Q0,step,0.18,0.0583762,0.0583763,0.00482082,0.00482083,3.59984,3.59980,0.825772,0.825758,duration,duration
+B,Q0,step,0.185,0.6571762,0.6155310,0.3855853,0.3717922,39.33356,40.56737,6.530065,5.984982,duration,duration
+B,Q0,step,0.30,2.2653690,2.2653685,0.7689757,0.7689763,28.07624,28.07628,6.780871,6.780879,duration,duration
