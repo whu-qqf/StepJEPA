@@ -1,0 +1,4 @@
+policy,pose,command,vx_cmd_mps,duration_s,x_m,y_m,yaw_deg,max_abs_dq_rad_s,strict_event,latch
+B,Q0,step,0.18,16.0,0.0583763,0.00482083,3.59980,0.825758,duration,0
+B,Q0,step,0.185,16.0,0.657176,0.385585,39.33356,5.984982,duration,0
+B,Q0,step,0.30,16.0,2.265368,0.768976,28.07628,6.780879,duration,0
