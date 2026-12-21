@@ -221,7 +221,8 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
             distribution = policy.distribution(obs)
             log_prob = distribution.log_prob(actions[batch_ids]).sum(-1)
             entropy = distribution.entropy().sum(-1).mean()
-            ratio = (log_prob - old_log_prob[batch_ids]).exp()
+            log_ratio = (log_prob - old_log_prob[batch_ids]).clamp(-5.0, 5.0)
+            ratio = log_ratio.exp()
             surrogate = -advantages[batch_ids] * ratio
             clipped = -advantages[batch_ids] * ratio.clamp(1 - PPO_CLIP, 1 + PPO_CLIP)
             ppo_loss = torch.maximum(surrogate, clipped).mean()
