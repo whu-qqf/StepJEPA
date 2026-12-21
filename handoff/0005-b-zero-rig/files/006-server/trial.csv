@@ -1,0 +1,13 @@
+pose,vel,seed,stop,policy_s,updates,latch,max_tilt_deg,max_xy_cm,end_yaw_deg,peak_abs_dq,left_pitch_clips,right_pitch_clips
+Q0,com,72,end of supported trial,6.0,300,0,1.515,1.196,3.947,0.6897,0,0
+Q0,com,78,end of supported trial,6.0,300,0,1.642,1.32,4.0,0.6886,0,0
+Q0,origin,72,end of supported trial,6.0,300,0,1.967,1.923,6.701,1.1975,0,0
+Q0,origin,78,end of supported trial,6.0,300,0,2.058,1.826,6.894,0.7432,0,0
+HOLD_5_10,com,72,end of supported trial,6.0,300,0,2.222,2.77,10.392,1.7785,0,0
+HOLD_5_10,com,78,end of supported trial,6.0,300,0,2.3,2.767,10.482,1.7916,0,0
+HOLD_5_10,origin,72,end of supported trial,6.0,300,0,2.228,3.011,13.765,1.7816,0,0
+HOLD_5_10,origin,78,end of supported trial,6.0,300,0,2.301,3.033,13.382,1.7953,0,0
+HOLD_20_24,com,72,end of supported trial,6.0,300,0,2.826,3.716,11.895,3.0705,3,0
+HOLD_20_24,com,78,end of supported trial,6.0,300,0,2.902,3.899,11.815,3.1673,5,0
+HOLD_20_24,origin,72,end of supported trial,6.0,300,0,2.897,4.112,15.387,3.0738,4,0
+HOLD_20_24,origin,78,end of supported trial,6.0,300,0,2.951,3.999,15.052,3.1913,6,0
