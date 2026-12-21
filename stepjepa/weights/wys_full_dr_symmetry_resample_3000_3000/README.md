@@ -9,4 +9,6 @@ Training used seed 411 and 1,024 environments. The schedule is Stage 1 distillat
 - `stage1_final.pt` is the completed 3,000-iteration distillation checkpoint.
 - `stage2_final.pt` is the completed final Stage 2 checkpoint.
 
-The files are raw training checkpoints. Deployment export must be run through `deploy/stepjepa/export_bundle.py`; this commit does not replace the existing deployment bundle.
+Each mode includes the original distillation run's `config.json` and the final PPO run's `stage2_config.json`. The latter records zero distillation iterations because PPO loaded the adjacent `stage1_final.pt`. The paths in both files refer to the training machine.
+
+The files are raw training checkpoints. Use `deploy/stepjepa/export_bundle.py` to export the elevation student. The existing deployment bundle remains unchanged.
