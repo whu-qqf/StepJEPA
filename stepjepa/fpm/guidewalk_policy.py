@@ -8,7 +8,7 @@ from torch.distributions import Normal
 
 
 class GuideWalkActorCritic(nn.Module):
-    def __init__(self, mode, actor_obs_dim, critic_obs_dim, num_actions, action_std=.225):
+    def __init__(self, mode, actor_obs_dim, critic_obs_dim, num_actions, action_std=.225, equivariant_actor: bool = False):
         super().__init__()
         if mode not in ("elev_support", "elev_only", "depth8_only"):
             raise ValueError(f"Unsupported GuideWalk mode {mode!r}")
@@ -16,6 +16,10 @@ class GuideWalkActorCritic(nn.Module):
         if actor_obs_dim != expected:
             raise ValueError(f"{mode} expects {expected} observation values, received {actor_obs_dim}")
         self.mode = mode
+        self.equivariant_actor = equivariant_actor
+        if equivariant_actor:
+            from .student_symmetry import ActorMirror
+            self.mirror = ActorMirror(mode, actor_obs_dim)
         self.depth_encoder = None
         actor_features = actor_obs_dim
         if mode == "depth8_only":
@@ -47,15 +51,22 @@ class GuideWalkActorCritic(nn.Module):
         return student
 
     def mean(self, observations):
-        return self.actor(self.actor_features(observations))
+        raw = self.actor(self.actor_features(observations))
+        if not self.equivariant_actor:
+            return raw
+        mirrored = self.mirror.student(observations["student"])
+        other = self.actor(self.actor_features({"student": mirrored}))
+        return .5 * (raw + self.mirror.actions(other))
 
     def value(self, observations):
         return self.critic(observations["critic"])
 
     def distribution(self, observations):
         mean = self.mean(observations)
-        std = self.log_std.exp().expand_as(mean)
-        return Normal(mean, std)
+        std = self.log_std.exp()
+        if self.equivariant_actor:
+            std = .5 * (std + std.index_select(0, self.mirror.joint_perm))
+        return Normal(mean, std.expand_as(mean))
 
     def act(self, observations, deterministic=False):
         distribution = self.distribution(observations)
@@ -67,10 +78,11 @@ class GuideWalkActorCritic(nn.Module):
 
 
 def load_guidewalk_student(mode, checkpoint, observations, num_actions, device):
-    policy = GuideWalkActorCritic(
-        mode, observations["student"].shape[-1], observations["critic"].shape[-1], num_actions
-    ).to(device)
     saved = torch.load(checkpoint, map_location=device, weights_only=True)
+    policy = GuideWalkActorCritic(
+        mode, observations["student"].shape[-1], observations["critic"].shape[-1], num_actions,
+        equivariant_actor=saved.get("equivariant_actor", False),
+    ).to(device)
     if saved.get("mode") != mode:
         raise ValueError(f"Checkpoint mode {saved.get('mode')!r} does not match {mode!r}")
     policy.load_state_dict(saved["model"], strict=True)

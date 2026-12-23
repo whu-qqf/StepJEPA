@@ -45,6 +45,10 @@ checkpoints.add_argument("--warm-start-stage2", type=Path,
 parser.add_argument("--phase", choices=("distill", "ppo", "resume", "warm_start", "alignment"), help=argparse.SUPPRESS)
 parser.add_argument("--stage1-batch-size", type=int, default=512)
 parser.add_argument("--stage2-bc-weight", type=float, default=2.0)
+parser.add_argument("--equivariant-actor", action="store_true")
+parser.add_argument("--stage2-flat-bc-weight", type=float, default=.5)
+parser.add_argument("--stage2-sym-loss-weight", type=float, default=1.)
+parser.add_argument("--straight-hold-mode", choices=("window_2s", "full_segment"), default="window_2s")
 parser.add_argument("--stage2-entropy-coef", type=float, default=.001)
 parser.add_argument("--stage2-learning-rate", type=float, default=5e-5)
 parser.add_argument("--stage2-action-std", type=float, default=.15)
@@ -131,6 +135,7 @@ from fpm.student_symmetry import (
     mirror_actions,
     mirror_critic_observation,
     mirror_student_observation,
+    symmetric_flat_probe,
 )
 from fpm.teacher_takeover import TeacherTakeover
 from fpm.terrains import TRAINING_TERRAINS_CFG
@@ -147,7 +152,6 @@ ENTROPY_COEF = args.stage2_entropy_coef
 STAGE2_LOG_RATIO_CLIP = 2.0
 STAGE2_APPROX_KL_LIMIT = .03
 STAGE2_ACTION_STD_MIN = .10
-STAGE2_SYM_LOSS_WEIGHT = 1.0
 
 
 def make_observations(student, critic):
@@ -208,7 +212,8 @@ def weighted_bc(weights, error, mirror_error=None):
 
 def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_prob,
                   old_values, advantages, returns, teacher_actions, mode, symmetry=False,
-                  epochs=5, mini_batches=4, bc_sample_weights=None):
+                  epochs=5, mini_batches=4, bc_sample_weights=None, flat_env=None):
+    grouped = []
     mirrored_student = mirrored_critic = mirrored_teacher = None
     mirrored_old_values = None
     if symmetry:
@@ -268,7 +273,13 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 else:
                     bc_term = weighted_bc(bc_sample_weights[batch_ids], distribution.mean - teacher_actions[batch_ids],
                                           mirrored_mean - mirrored_teacher[batch_ids])
-                sym_loss = (mirrored_mean - mirror_actions(distribution.mean)).square().mean()
+                sym_error = (mirrored_mean - mirror_actions(distribution.mean)).square()
+                sym_loss = sym_error.mean()
+                if flat_env is not None:
+                    mse = sym_error.detach().mean(-1)
+                    mask = flat_env[batch_ids]
+                    grouped.append(torch.stack(((mse * mask).sum(), mask.sum(),
+                                                (mse * ~mask).sum(), (~mask).sum())))
                 mirrored_clipped_value = mirrored_old_values[batch_ids] + (
                     mirrored_value - mirrored_old_values[batch_ids]
                 ).clamp(-PPO_CLIP, PPO_CLIP)
@@ -285,7 +296,7 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 bc_term = (BC_WEIGHT * bc_loss if bc_sample_weights is None else
                            weighted_bc(bc_sample_weights[batch_ids], distribution.mean - teacher_actions[batch_ids]))
             loss = (ppo_loss + value_loss - ENTROPY_COEF * entropy + bc_term
-                    + STAGE2_SYM_LOSS_WEIGHT * sym_loss)
+                    + args.stage2_sym_loss_weight * sym_loss)
             if not torch.isfinite(loss):
                 raise RuntimeError("Non-finite Stage 2 loss")
             optimizer.zero_grad(set_to_none=True)
@@ -323,6 +334,9 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
         totals["approx_kl"].append(approx_kl)
         if approx_kl.item() > STAGE2_APPROX_KL_LIMIT:
             break
+    if grouped:
+        fs, fn, cs, cn = torch.stack(grouped).sum(0)
+        totals.update(sym_loss_flat=[fs / fn.clamp_min(1)], sym_loss_complex=[cs / cn.clamp_min(1)])
     return {
         **{key: torch.stack(value).mean().item() for key, value in totals.items()},
         "actual_ppo_epochs": actual_ppo_epochs,
@@ -359,17 +373,24 @@ def main():
             from isaaclab.managers import RewardTermCfg
             import importlib
             rewards = importlib.import_module("fpm.mdp.rewards")
-            for func, weight, std in (
+            full = args.straight_hold_mode == "full_segment"
+            if full:
+                from fpm.mdp.events import push_by_setting_velocity_and_refresh_straight_ref
+                cfg.events.push_robot.func = push_by_setting_velocity_and_refresh_straight_ref
+            terms = (
                 (rewards.track_lin_vel_xy_fine_exp, 1., .15),
-                (rewards.straight_heading_drift_2s_exp, .75, .06),
-                (rewards.straight_lateral_drift_2s_exp, .50, .08),
-                (rewards.straight_ang_vel_z_exp, .25, .15),
-            ):
+                (rewards.straight_heading_drift_2s_exp, 1. if full else .75, .05 if full else .06),
+                (rewards.straight_lateral_drift_2s_exp, .75 if full else .50, .08),
+                (rewards.straight_ang_vel_z_exp, .50 if full else .25, .12 if full else .15),
+            )
+            for func, weight, std in terms:
                 setattr(cfg.rewards, func.__name__, RewardTermCfg(
                     func=func, weight=weight, params={"command_name": "base_velocity", "std": std}))
             cfg.rewards.stand_still.params["threshold"] = .08
-            print("[F] flat_bc_weight=0.5 complex_bc_weight=2.0 flat_time_s=3..7 transition=0.5", flush=True)
+            print(f"[F] flat_bc_weight={args.stage2_flat_bc_weight} complex_bc_weight=2.0 "
+                  f"hold={args.straight_hold_mode} sym_weight={args.stage2_sym_loss_weight}", flush=True)
             command.low_speed_rewards = True
+            command.straight_hold_mode = args.straight_hold_mode
     else:
         terrain = deepcopy(TRAINING_TERRAINS_CFG)
     terrain.seed = seed
@@ -392,6 +413,7 @@ def main():
     config = {
         "task": TASK,
         "actor_encoding": ACTOR_ENCODING,
+        "equivariant_actor": bool(args.equivariant_actor),
         "mode": args.mode,
         "teacher": str(args.teacher.resolve()),
         "teacher_frozen": True,
@@ -468,21 +490,26 @@ def main():
                    "entropy_coef": ENTROPY_COEF, "learning_rate": args.stage2_learning_rate,
                    "log_ratio_clip": STAGE2_LOG_RATIO_CLIP,
                    "approx_kl_early_stop": STAGE2_APPROX_KL_LIMIT,
-                   "symmetry_loss_weight": STAGE2_SYM_LOSS_WEIGHT},
+                   "symmetry_loss_weight": args.stage2_sym_loss_weight},
     }
     if args.straight_coverage:
         config.update(straight_coverage=True, terrain_columns=columns(terrain), terrain_rows=terrain.num_rows,
                       command_fractions={name: p for name, p, _, _ in BINS},
                       vx_ranges={name: [lo, hi] for name, _, lo, hi in BINS})
     if args.lowspeed_straight_rewards:
-        config["stage2"].update(flat_bc_weight=0.5, complex_bc_weight=2.0,
-                                reward_terms={"track_lin_vel_xy_fine_exp": 1.0,
-                                              "stand_still_threshold": 0.08,
-                                              "straight_heading_drift_2s_exp": 0.75,
-                                              "straight_lateral_drift_2s_exp": 0.50,
-                                              "straight_ang_vel_z_exp": 0.25},
-                                flat_resampling_time_s=[3.0, 7.0],
+        config["stage2"].update(flat_bc_weight=args.stage2_flat_bc_weight, complex_bc_weight=2.0,
+                                straight_hold_mode=args.straight_hold_mode,
+                                reward_terms={**{f.__name__: w for f,w,_ in terms}, "stand_still_threshold": .08},
+                                reward_std={f.__name__: std for f,_,std in terms},
+                                push_cooldown_steps=50 if full else 0, min_reference_age=10,
+                                complex_resampling_time_s=list(command.resampling_time_range),
+                                flat_resampling_time_s=[5., 10.] if full else [3., 7.],
                                 transition_probability=0.5, low_accel_max=0.65, acceleration_bin_ratio=[3, 1])
+        if full:
+            config["stage2"].update(push_interval_s=cfg.events.push_robot.interval_range_s,
+                                    push_velocity_range=cfg.events.push_robot.params["velocity_range"],
+                                    probe_interval=50, stand_still_weight=cfg.rewards.stand_still.weight,
+                                    stand_still_std=cfg.rewards.stand_still.params["std"])
     if not config_path.exists():
         config_path.write_text(json.dumps(config, indent=2) + "\n")
 
@@ -520,7 +547,8 @@ def main():
         if "student" not in obs or "critic" not in obs:
             raise RuntimeError("Expected online student and privileged critic observations")
         policy = GuideWalkActorCritic(args.mode, obs["student"].shape[-1], obs["critic"].shape[-1],
-                                     env.num_actions, action_std=args.stage2_action_std).to(env.device)
+                                     env.num_actions, action_std=args.stage2_action_std,
+                                     equivariant_actor=args.equivariant_actor).to(env.device)
         if input_checkpoint is not None:
             saved = torch.load(input_checkpoint, map_location="cpu", weights_only=True)
             expected_stage = 2 if args.phase in ("resume", "warm_start") else 1
@@ -700,6 +728,12 @@ def main():
             save_checkpoint(policy, obs, stage=1, iteration=iterations_stage1, name="stage1_final.pt")
             return
 
+        probe = args.mode == "elev_support" and args.lowspeed_straight_rewards and full
+        if probe:
+            initial = {"stage": 2, "iteration": start_iteration, **symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device)}
+            log_stream.write(json.dumps(initial, allow_nan=False) + "\n")
+            log_stream.flush()
+            print(initial, flush=True)
         for iteration in range(start_iteration + 1, stop_iteration + 1):
             data = rollout(stage=2)
             returns, advantages = compute_gae(data["reward"], data["done"], data["values"], data["last_value"])
@@ -708,9 +742,12 @@ def main():
                                     flat("actions"), flat("log_prob"), flat("values"),
                                     advantages.flatten(), returns.flatten(), flat("teacher"), args.mode,
                                     symmetry=args.student_symmetry_augmentation,
-                                    bc_sample_weights=(0.5 * flat("flat_env").float() +
+                                    flat_env=flat("flat_env") if args.lowspeed_straight_rewards else None,
+                                    bc_sample_weights=(args.stage2_flat_bc_weight * flat("flat_env").float() +
                                                        2.0 * (~flat("flat_env")).float())
                                     if args.lowspeed_straight_rewards else None)
+            if probe and (iteration % 50 == 0 or iteration == stop_iteration or (args.equivariant_actor and iteration == 10)):
+                metrics.update(symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device))
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
             row = {"stage": 2, "iteration": iteration, **metrics,
                    "mean_reward": data["mean_reward"], "mean_ep_len": mean_len,
@@ -740,7 +777,8 @@ def save_checkpoint(policy, obs, *, stage, iteration, name):
         raise RuntimeError(f"Refusing to save a checkpoint with non-finite parameters at iteration {iteration}")
     path = args.output / name
     temporary = path.with_suffix(".tmp")
-    torch.save({"model": policy.state_dict(), "actor_encoding": ACTOR_ENCODING, "stage": stage, "iteration": iteration,
+    torch.save({"model": policy.state_dict(), "equivariant_actor": bool(args.equivariant_actor),
+                 "actor_encoding": ACTOR_ENCODING, "stage": stage, "iteration": iteration,
                 "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, temporary)
     temporary.replace(path)
 

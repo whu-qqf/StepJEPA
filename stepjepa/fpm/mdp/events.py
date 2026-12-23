@@ -7,9 +7,17 @@ import torch
 import isaaclab.utils.math as math_utils
 from isaaclab.assets import Articulation
 from isaaclab.managers import SceneEntityCfg
+from isaaclab.envs.mdp.events import push_by_setting_velocity
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
+
+
+def push_by_setting_velocity_and_refresh_straight_ref(
+    env, env_ids, velocity_range, asset_cfg=SceneEntityCfg("robot")
+):
+    push_by_setting_velocity(env, env_ids, velocity_range, asset_cfg)
+    env.command_manager.get_term("base_velocity").on_push(env_ids)
 
 
 def assist_fraction(levels: torch.Tensor, init_offset: float, cutoff_level: float) -> torch.Tensor:

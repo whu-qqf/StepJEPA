@@ -20,11 +20,15 @@ def sha256(path):
 
 
 class Actor(nn.Module):
-    def __init__(self, encoding="raw"):
+    def __init__(self, encoding="raw", equivariant=False):
         super().__init__()
         if encoding not in ("raw", "wys_rel_v1"):
             raise ValueError(f"Unknown actor encoding: {encoding!r}")
         self.encoding = encoding
+        self.equivariant = equivariant
+        if equivariant:
+            from fpm.student_symmetry import ActorMirror
+            self.mirror = ActorMirror("elev_support", 299)
         if encoding == "wys_rel_v1":
             from deploy.g1 import Q0
 
@@ -36,7 +40,7 @@ class Actor(nn.Module):
             nn.Linear(128, 29),
         )
 
-    def forward(self, observation):
+    def encode(self, observation):
         # Both runtimes send raw state. Encode only the actor's copy, using
         # nominal G1 joint positions and zero default joint velocities.
         if self.encoding == "wys_rel_v1":
@@ -46,7 +50,38 @@ class Actor(nn.Module):
                 observation[..., 38:67] * 0.05, observation[..., 67:96].clamp(-10, 10),
                 observation[..., 96:],
             ), dim=-1)
-        return self.actor(observation)
+        return observation
+
+    def forward(self, observation):
+        encoded = self.encode(observation)
+        raw = self.actor(encoded)
+        if not self.equivariant:
+            return raw
+        return .5 * (raw + self.mirror.actions(self.actor(self.mirror.student(encoded))))
+
+
+@torch.no_grad()
+def verify_actor(path, actor, student):
+    from fpm.guidewalk_policy import GuideWalkActorCritic
+    from fpm.student_symmetry import mirror_actions, mirror_student_observation
+
+    policy = GuideWalkActorCritic("elev_support", 299, 894, 29, equivariant_actor=True).eval()
+    policy.load_state_dict(student["model"], strict=True)
+    script = torch.jit.load(str(path), map_location="cpu").eval()
+    generator = torch.Generator().manual_seed(611)
+    parity = symmetry = 0.
+    for n in (1, 64):
+        x = torch.randn(n, 299, generator=generator)
+        y = script(x)
+        ref = policy.mean({"student": actor.encode(x)})
+        mirrored = script(mirror_student_observation(x, "elev_support"))
+        torch.testing.assert_close(y, ref, atol=1e-5, rtol=0.)
+        torch.testing.assert_close(mirrored, mirror_actions(y), atol=1e-6, rtol=0.)
+        parity = max(parity, (y-ref).abs().max().item())
+        symmetry = max(symmetry, (mirrored-mirror_actions(y)).abs().max().item())
+    if parity >= 1e-5 or symmetry >= 1e-6:
+        raise ValueError((parity, symmetry))
+    return {"max_python_error": parity, "max_mirror_error": symmetry}
 
 
 class BEVInference(nn.Module):
@@ -84,7 +119,9 @@ def main():
         raise ValueError(f"Unexpected critic observation size: {student.get('critic_dim')}")
     repository = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(repository))
-    actor = Actor(student.get("actor_encoding", "raw")).eval()
+    sys.path.insert(0, str(repository / "stepjepa"))
+    equivariant = bool(student.get("equivariant_actor", False))
+    actor = Actor(student.get("actor_encoding", "raw"), equivariant).eval()
     actor_state = {key: value for key, value in student["model"].items() if key.startswith("actor.")}
     actor.load_state_dict(actor_state, strict=True)
     actor_example = torch.zeros(1, 299)
@@ -92,7 +129,9 @@ def main():
     actor_path = args.output / "actor.ts"
     actor_script.save(str(actor_path))
 
-    sys.path.insert(0, str(repository / "stepjepa"))
+    checks = verify_actor(actor_path, actor, student) if equivariant else None
+    if checks:
+        print("Actor verification", checks, flush=True)
     from fpm.bev_sru import load_frozen_bev
 
     bev_path = args.output / "bev_sru.ts"
@@ -134,6 +173,8 @@ def main():
         "student_iteration": iteration,
         "student_observation_dim": 299,
         "actor_encoding": actor.encoding,
+        "equivariant_actor": equivariant,
+        "actor_verification": checks,
         "actor_torchscript_input": "raw",
         "action_dim": 29,
         "critic_observation_dim": 894,

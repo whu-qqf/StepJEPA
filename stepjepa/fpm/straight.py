@@ -85,7 +85,8 @@ class CoverageSampler:
             from_walk = torch.where(p < .35, 0, torch.where(p < .85, low, fast))
             chosen = torch.where(previous == 0, from_stop, torch.where(prev_low, from_low, from_walk))
             cat = torch.where(use_transition, chosen, cat)
-            term.time_left[ids] = torch.where(flat, 3. + 4. * torch.rand_like(p), term.time_left[ids])
+            lo_s, span_s = (5., 5.) if getattr(term, "full_segment", False) else (3., 4.)
+            term.time_left[ids] = torch.where(flat, lo_s + span_s * torch.rand_like(p), term.time_left[ids])
         self.last_category[ids] = cat
         self.category[ids] = cat
         stop = (cat == 0) | (cat == 7)

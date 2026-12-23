@@ -119,3 +119,36 @@ def mirror_actions(actions: torch.Tensor) -> torch.Tensor:
     if actions.ndim != 2 or actions.shape[-1] != 29:
         raise ValueError(f"Expected [batch, 29] actions, got {tuple(actions.shape)}")
     return mirror_joints(actions)
+
+
+@torch.no_grad()
+def symmetric_flat_probe(actor, device):
+    obs = torch.zeros((1, 299), device=device)
+    obs[:, 0] = obs[:, 96] = .30
+    obs[:, 8] = -1.
+    obs[:, 100], obs[:, 151] = .10, -.10
+    obs[:, 201:] = 1.
+    assert torch.equal(obs, mirror_student_observation(obs, "elev_support"))
+    a = actor(obs)
+    diff = a - mirror_actions(a)
+    return dict(sym_probe_mse=diff.square().mean().item(), sym_probe_max_diff=diff.abs().max().item(),
+                sym_probe_ankle_diff=diff[0, 13].abs().item(), sym_probe_waist_yaw=a[0, 2].abs().item(),
+                sym_probe_hip_yaw_sum=(a[0, 6] + a[0, 7]).item())
+
+
+class ActorMirror(torch.nn.Module):
+    """Compile the packed reflection into two signed permutations once."""
+    def __init__(self, mode, width):
+        super().__init__()
+        tags = torch.arange(1, width + 1, dtype=torch.float32)[None]
+        reflected = mirror_student_observation(tags, mode)[0]
+        self.register_buffer("obs_perm", reflected.abs().long() - 1, persistent=False)
+        self.register_buffer("obs_sign", reflected.sign(), persistent=False)
+        self.register_buffer("joint_perm", torch.tensor(_JOINT_PERM), persistent=False)
+        self.register_buffer("joint_sign", torch.tensor(_JOINT_SIGN), persistent=False)
+
+    def student(self, x):
+        return x.index_select(-1, self.obs_perm) * self.obs_sign
+
+    def actions(self, x):
+        return x.index_select(-1, self.joint_perm) * self.joint_sign
