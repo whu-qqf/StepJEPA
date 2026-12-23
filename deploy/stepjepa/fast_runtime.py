@@ -8,6 +8,7 @@ device synchronization.
 """
 
 from collections import deque
+import time
 from pathlib import Path
 
 import numpy as np
@@ -53,7 +54,11 @@ class FastStepJEPARuntime:
         self._dy = dy.reshape(-1)
         self.reset()
 
+    trace = None
+
     def reset(self, *, depth_delay_frames=None):
+        if self.trace is not None:
+            self.trace.reset()
         if depth_delay_frames is not None:
             if depth_delay_frames not in (0, 1):
                 raise ValueError("depth_delay_frames must be 0 or 1")
@@ -136,6 +141,8 @@ class FastStepJEPARuntime:
         camera_to_map_translation,
         body_to_map,
     ):
+        if self.trace is not None:
+            start_ns = time.monotonic_ns()
         depth = self._array(depth, (18, 32), "depth")
         if (depth < 0).any() or (depth > 1).any():
             raise ValueError("depth must be normalized to [0, 1]")
@@ -205,6 +212,10 @@ class FastStepJEPARuntime:
             dtype=np.float32,
             copy=True,
         )
+        if self.trace is not None:
+            self.trace.model(self._age, start_ns, state, fpm_state, fpm_input, depth,
+                             intrinsic, quaternion, translation, body_to_map, states, coarse,
+                             height, support, feet_body, feet_map, valid, actor_input, action)
         self._previous_fpm_state = fpm_state.copy()
         self._age += 1
 

@@ -64,6 +64,7 @@ class Reader:
                     raise ValueError("SDK2 pipe delay or clock mismatch")
                 if self.last_ns is not None and not 0 < stamp - self.last_ns < 250_000_000:
                     raise ValueError("SDK2 timestamp discontinuity")
+                msg.sdk_ns = stamp
                 self.last_ns = stamp
                 self.received += 1
                 self.handler(age_ns * 1e-9, msg)

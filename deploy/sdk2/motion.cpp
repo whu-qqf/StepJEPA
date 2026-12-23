@@ -1,5 +1,5 @@
 // Opt-in supported-rig experiment. Never linked into the shadow executable.
-#include "drive.hpp"
+#include "trace_drive.hpp"
 #include <unitree/robot/b2/motion_switcher/motion_switcher_client.hpp>
 #include <unitree/robot/channel/channel_publisher.hpp>
 #include <unitree/robot/channel/channel_subscriber.hpp>
@@ -76,6 +76,7 @@ int main(int argc, char** argv) try {
     switcher.SetTimeout(.25f);
     switcher.Init();
     sj::Drive drive(profile);
+    sj::Audit audit(drive);
     std::mutex mutex;
     std::atomic<bool> failed{false};
     auto with_drive = [&](auto fn) {
@@ -84,6 +85,7 @@ int main(int argc, char** argv) try {
         try {
             fn(sj::clock_ns());
         } catch (const std::exception& e) {
+            if (audit.tap) audit.emit(sj::FAULT,sj::clock_ns(),e.what(),std::strlen(e.what()));
             if (std::string(e.what()) == "end of supported trial" ||
                 std::string(e.what()) == "stop or unsupported button") {
                 stop = 1;
@@ -96,7 +98,7 @@ int main(int argc, char** argv) try {
     auto check_mode = [&] {
         std::string form, name;
         int status = switcher.CheckMode(form, name);
-        with_drive([&](auto now) { drive.owner(now, status, name); });
+        with_drive([&](auto now) { audit.owner(now, status, name); });
     };
     check_mode();
     if (failed || stop) return 3;
@@ -105,10 +107,10 @@ int main(int argc, char** argv) try {
     ChannelSubscriber<sj::Pad> buttons("rt/wirelesscontroller");
     ChannelPublisher<sj::Command> commands("rt/lowcmd");
     states.InitChannel([&](const void* ptr) {
-        with_drive([&](auto now) { drive.state(now, *static_cast<const sj::State*>(ptr)); });
+        with_drive([&](auto now) { audit.state(now, *static_cast<const sj::State*>(ptr)); });
     }, 0);
     buttons.InitChannel([&](const void* ptr) {
-        with_drive([&](auto now) { drive.remote(now, *static_cast<const sj::Pad*>(ptr)); });
+        with_drive([&](auto now) { audit.pad(now, *static_cast<const sj::Pad*>(ptr)); });
     }, 0);
     commands.InitChannel();
     auto started = sj::clock_ns();
@@ -127,38 +129,55 @@ int main(int argc, char** argv) try {
     });
     while (!stop && !failed) {
         with_drive([&](auto now) {
+            audit.emit(sj::CYCLE,now);
             sj::require(drive.phase() != sj::Drive::WAIT || now-started < 60'000*sj::ms,
                         "rig arming timeout");
-            if (auto response = receive(fd, MSG_DONTWAIT)) drive.reply(now, *response);
+            if (auto response = receive(fd, MSG_DONTWAIT)) {
+                if (audit.tap) audit.emit(sj::RECEIVE,sj::clock_ns());
+                audit.reply(now,*response);
+            }
             if (!drive.ready()) {
                 sj::require(now-started < 5'000*sj::ms, "missing state or mode check");
                 return;
             }
             if (!drive.waiting() && now >= next_request) {
-                auto req = drive.request(now);
+                auto req = audit.request(now);
                 sj::require(send(fd, req.data(), req.size(), MSG_DONTWAIT | MSG_NOSIGNAL) ==
                             ssize_t(req.size()), "policy request failed");
+                if (audit.tap) audit.emit(sj::DISPATCH,sj::clock_ns());
                 next_request = next_request ? next_request + 20*sj::ms : now + 20*sj::ms;
                 if (next_request <= now) next_request = now + 20*sj::ms;
             }
             auto* sample = trace && drive.phase() != sj::Drive::WAIT ? &trace[trace_index] : nullptr;
             if (sample) sample->sent_ns = 0;
+            sj::DriveSample extra;
+            if (!sample && audit.tap && drive.phase()!=sj::Drive::WAIT) {
+                extra.sent_ns=0;
+                sample=&extra;
+            }
             if (auto cmd = drive.tick(now, sample)) {
                 // A short scheduling delay is preferable to dropping control.
                 // Freshness of feedback, mode and policy remains enforced.
                 sj::require(!stop && sj::clock_ns() - now < 8*sj::ms, "late publication");
-                sj::require(commands.Write(*cmd), "SDK2 write failed");
+                const bool written=commands.Write(*cmd);
+                if (!written && audit.tap) audit.emit(sj::WRITE_FAILED,now,sample,sizeof(*sample));
+                sj::require(written, "SDK2 write failed");
                 if (sample) {
                     sample->sent_ns = sj::clock_ns();
-                    trace_index = (trace_index + 1) % capacity;
+                    if (audit.tap) audit.emit(sj::WRITE_OK,now,sample,sizeof(*sample));
+                    if (trace) trace_index = (trace_index + 1) % capacity;
                 }
-            }
+            } else audit.emit(sj::IDLE,now);
         });
         next += 2ms;
         if (next < std::chrono::steady_clock::now()) next = std::chrono::steady_clock::now() + 2ms;
         std::this_thread::sleep_until(next);
     }
     monitor.join();
+    if (audit.tap) {
+        std::lock_guard<std::mutex> lock(mutex);
+        audit.text(sj::EXIT,sj::clock_ns(),failed ? "failure" : "stop");
+    }
     if (failed) {
         // A fatal state callback can still be unwinding inside the SDK2
         // subscriber thread. Let process exit close the DDS resources instead

@@ -71,6 +71,8 @@ class Drive {
 public:
     enum Phase { WAIT, ALIGN, HOLD, POLICY, STAND };
     explicit Drive(Profile profile) : p(profile) {}
+    bool latched() const { return zero_velocity; }
+    uint64_t sequence() const { return seq; }
     Phase phase() const { return stage; }
     void owner(int64_t now, int status, const std::string& mode) {
         require(status == 0 && mode.empty(), "motion service active or CheckMode failed");

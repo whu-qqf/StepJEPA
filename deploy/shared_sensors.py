@@ -22,6 +22,7 @@ import numpy as np
 
 from .errors import NotReady
 
+_trace = None
 SHM_SIZE = 1 << 20
 CLOCK_LEAD_TOLERANCE = 0.020
 TORSO_IMU_MAX_AGE = 0.050
@@ -249,6 +250,8 @@ class TorsoImuSample:
 
 class SharedSensorsWriter(_MappedRegions):
     def write_camera(self, stamp, frame_id, error_kind=0, error_code=0, error_msg="", depth=None):
+        if _trace and error_kind:
+            _trace["camera_log"].emit(dict(shot=stamp,kind=error_kind,code=error_code,text=error_msg.encode()))
         with _RegionLock(self.fd, LOCK_CAMERA, shared=False):
             self.cam_hdr["stamp"][0] = float(stamp)
             self.cam_hdr["recv"][0] = time.monotonic()
@@ -546,6 +549,11 @@ class SharedSamples:
                 raise ValueError("Odometry twist must be expressed at the pelvis in pelvis axes")
             velocity = odom.linear
         state = self._state(current, velocity, torso)
+        if not stationary and getattr(self, "audit", None) is not None:
+            self.audit.selected = self.audit.rings["select"].emit(dict(
+                current=current.seq, pose=pose.seq, shot=shot, odom=odom.host_mono,
+                torso=torso.recv if torso else -1., linear=velocity, quat=current.quat,
+                pose_quat=pose.quat, seq=self.audit.seq))
         if stationary and (np.max(abs(state.dq)) > 0.3 or np.linalg.norm(state.angular) > 0.15):
             raise NotReady("Motion detected during stationary calibration")
         return depth, state, self._state(pose, velocity, torso), now - shot
@@ -590,6 +598,8 @@ def camera_bridge_main(path, depth_topic, info_topic):
     state = {"info": None, "maps": None, "key": None, "info_error": None}
 
     def on_info(raw):
+        if _trace:
+            _trace["camera_cdr"].emit(dict(info=True, size=len(raw), data=raw))
         try:
             msg = deserialize_message(raw, CameraInfo)
         except Exception as exc:
@@ -627,6 +637,8 @@ def camera_bridge_main(path, depth_topic, info_topic):
         # base once, so a host clock adjustment can otherwise skew depth
         # against the SDK2 LowState stream.
         shot = time.monotonic()
+        if _trace:
+            _trace["camera_cdr"].emit(dict(info=False, size=len(raw), data=raw),round(shot*1e9))
         try:
             msg = deserialize_message(raw, Image)
         except Exception as exc:
@@ -650,6 +662,12 @@ def camera_bridge_main(path, depth_topic, info_topic):
             writer.write_camera(shot, frame_id, 2, 5, f"{type(exc).__name__}: {exc}")
         else:
             writer.write_camera(shot, frame_id, 0, 0, "", depth)
+            if _trace:
+                stamp = msg.header.stamp
+                _trace["camera"].emit(dict(shot=shot, header_ns=stamp.sec*10**9+stamp.nanosec,
+                    frame=frame_id.encode(), width=msg.width, height=msg.height, encoding=msg.encoding.encode(),
+                    step=msg.step, big=msg.is_bigendian, p=state["info"].p, size=len(msg.data),
+                    pixels=bytes(msg.data), valid=True, metres=depth))
 
     node.create_subscription(
         CameraInfo, info_topic, on_info, qos_profile_sensor_data, raw=True
@@ -724,6 +742,12 @@ def robot_bridge_main(
             recv=recv,
         )
 
+        if _trace:
+            _trace["robot"].emit(dict(seq=int(writer.robot_hdr["write_count"][0]),recv=recv,
+                sdk_ns=msg.sdk_ns,tick=msg.tick,mode=msg.mode_machine,q=q,dq=dq,
+                tau=[m.tau_est for m in motors],quat=imu.quaternion,gyro=imu.gyroscope,
+                accel=imu.accelerometer))
+
     if sdk2_interface:
         # The rig uses the same native HG checks and network interface as the
         # sender. Preserve the native monotonic receipt timestamp across the
@@ -769,12 +793,23 @@ def robot_bridge_main(
 
         def on_odom(msg):
             v = msg.twist.twist.linear
+            host = time.monotonic()
             writer.write_odom(
                 recv=msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9,
-                host_mono=time.monotonic(),
+                host_mono=host,
                 child_frame=str(msg.child_frame_id),
                 linear=(float(v.x), float(v.y), float(v.z)),
             )
+
+            if _trace:
+                p, q = msg.pose.pose.position, msg.pose.pose.orientation
+                w, stamp = msg.twist.twist.angular, msg.header.stamp
+                _trace["odom"].emit(dict(host=host, header_ns=stamp.sec*10**9+stamp.nanosec,
+                    parent=msg.header.frame_id.encode(), child=msg.child_frame_id.encode(),
+                    pose=(p.x,p.y,p.z,q.x,q.y,q.z,q.w),pose_cov=msg.pose.covariance,
+                    linear=(v.x,v.y,v.z),angular=(w.x,w.y,w.z),twist_cov=msg.twist.covariance),round(host*1e9))
+                _trace["bridge"].emit(dict(host=host,seq=writer.odom["write_count"][0],
+                                             linear=writer.odom["linear"][0]))
 
         node.create_subscription(Odometry, odom_topic, on_odom, qos_profile_sensor_data)
 
@@ -824,6 +859,8 @@ def torso_bridge_main(path, imu_topic):
         latest["seq"] += 1
         latest["raw"] = raw
         latest["recv"] = time.monotonic()
+        if _trace:
+            _trace["torso_raw"].emit(dict(recv=latest["recv"],size=len(raw),data=raw))
 
     def flush():
         if latest["seq"] == latest["done"] or latest["raw"] is None:
@@ -837,6 +874,9 @@ def torso_bridge_main(path, imu_topic):
                 quat=np.asarray(msg.quaternion, dtype=np.float32).reshape(4),
                 gyro=np.asarray(msg.gyroscope, dtype=np.float32).reshape(3),
             )
+            if _trace:
+                _trace["torso"].emit(dict(recv=recv,quat=msg.quaternion,gyro=msg.gyroscope,
+                                           accel=msg.accelerometer))
         except Exception:
             return
 
@@ -971,6 +1011,10 @@ def _main():
     parser.add_argument("--joystick-topic", default="")
     parser.add_argument("--imu-topic", default="/secondary_imu")
     args = parser.parse_args()
+    global _trace
+    if "STEPJEPA_D_TAP_V1" in os.environ:
+        from .telemetry.capture import bridge
+        _trace = bridge(args.role)
     if args.role == "camera":
         camera_bridge_main(args.path, args.depth_topic, args.info_topic)
     elif args.role == "robot":

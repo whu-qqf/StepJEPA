@@ -1,6 +1,7 @@
 """Experimental supported G1-29 rig only. The shadow package excludes this module."""
 
 import argparse
+import sys
 from collections import deque
 from contextlib import nullcontext
 import hashlib
@@ -236,6 +237,9 @@ class Responder:
             self.clipped += int(np.count_nonzero(raw != target))
             targets = " " + " ".join(format(float(v), ".9g") for v in target)
 
+        audit = getattr(self.model, "audit", None)
+        if audit is not None:
+            audit.decision(phase, axes, command, raw, target)
         if self.trace is not None:
             self.trace.record(seq, phase, command, state, action, raw, target)
         if self.zero_log_step is not None:
@@ -297,7 +301,15 @@ def serve(interface, wire, responder, observe):
                     if code == 0:
                         return
                     raise RuntimeError(f"Rig helper exited with code {code}")
-                parent.sendall(responder.answer(request.decode("ascii"), observe()))
+                audit = getattr(responder.model, "audit", None)
+                if audit is not None:
+                    audit.begin(request)
+                answer = responder.answer(request.decode("ascii"), observe())
+                if audit is not None:
+                    audit.event("answer", answer)
+                parent.sendall(answer)
+                if audit is not None:
+                    audit.event("sent")
         finally:
             parent.close()
             if proc.poll() is None:
@@ -324,6 +336,8 @@ def parse_args(argv=None):
     run.add_argument("--unit-id", required=True)
     run.add_argument("--profile", type=Path, required=True)
     run.add_argument("--head", type=Path, required=True)
+    run.add_argument("--full-trace", type=Path, help="New D-only telemetry directory")
+    run.add_argument("--trace-seconds", type=float, help="Storage estimate only, not a control timeout")
     run.add_argument("--trace", type=Path, help="New NPZ file for the last 15000 SDK writes")
     run.add_argument("--zero-only", action="store_true", help="Keep all StepJEPA velocity commands at zero")
     run.add_argument(
@@ -420,8 +434,34 @@ def main():
         print(
             f"Pelvis origin velocity from {args.odom} ({args.pelvis_frame})", flush=True
         )
+    session = None
+    if args.full_trace:
+        from .telemetry.capture import start
+        if args.trace_seconds is None:
+            raise ValueError("Expected duration estimate for storage planning")
+        session = start(args, cfg, wire, calibration, BIN)
+    try:
+        return _run(args, cfg, wire, limits, head, estimator, handoff, session)
+    finally:
+        if session:
+            exc = sys.exc_info()[1]
+            session.rings["event"].emit(dict(seq=0, kind=b"cleanup", detail=str(exc or "normal").encode()))
+            # A controlled native fault can have a complete archive. The writer
+            # independently requires a terminal native event and bridge evidence.
+            session.finish(exc is None or (isinstance(exc, RuntimeError) and
+                                           str(exc) == "Rig helper exited with code 3"))
+
+
+def _run(args, cfg, wire, limits, head, estimator, handoff, session):
     policy = Inference("cuda:0", 0, head)
+    if session:
+        from .telemetry.capture import Capture
+        policy.audit = policy.runtime.trace = Capture(session.rings)
+        policy.audit.event("init")
+        policy.reset()
     policy.warmup()
+    if session:
+        policy.audit.event("warm", str(policy.runtime._graph is not None))
     bridge = reader = node = executor = samples = None
     rclpy_ready = False
 
@@ -500,10 +540,17 @@ def main():
             )
             reader = SharedSensorsReader(bridge.path)
             samples = SharedSamples(reader, bridge, expected_machine=cfg["machine"])
+            if session:
+                samples.audit = policy.audit
 
             def observe():
                 bridge.check()
-                return samples.aligned(time.monotonic(), False, args.pelvis_frame, estimator)
+                try:
+                    return samples.aligned(time.monotonic(), False, args.pelvis_frame, estimator)
+                except Exception as exc:
+                    if session:
+                        policy.audit.event("rejected", str(exc))
+                    raise
 
             run_observations(observe)
         else:

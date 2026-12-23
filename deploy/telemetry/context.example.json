@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "archive_session_sha256": null,
+  "relative_to": "first_nonzero_answer",
+  "ground": null,
+  "support": null,
+  "events": [
+    {
+      "relative_s": null,
+      "uncertainty_s": null,
+      "kind": "operator_observation",
+      "description": null,
+      "sling_load_N": null,
+      "left_normal_N": null,
+      "right_normal_N": null,
+      "independent_motion_reference": null,
+      "synchronized_frame_index": null,
+      "source": null
+    }
+  ]
+}

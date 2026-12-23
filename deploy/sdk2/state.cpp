@@ -1,5 +1,8 @@
 // Read-only G1 receiver. No channel publisher, motion client, or controller handoff.
 #include "state.hpp"
+#if __has_include("trace.hpp")
+#include "trace.hpp"
+#endif
 #include <unitree/robot/channel/channel_subscriber.hpp>
 #include <atomic>
 #include <csignal>
@@ -25,6 +28,9 @@ int main(int argc, char** argv) try {
     std::atomic<int64_t> last{0};
     std::atomic<bool> failed{false};
     std::mutex mutex;
+#if __has_include("trace.hpp")
+    sj::Tap tap("receiver");
+#endif
     sj::Filter filter;
     const auto started = sj::clock_ns();
     unitree::robot::ChannelSubscriber<sj::State> sub("rt/lowstate");
@@ -35,6 +41,9 @@ int main(int argc, char** argv) try {
         const auto& s = *static_cast<const sj::State*>(data);
         const char* why = nullptr;
         auto verdict = filter.check(s, &why);
+#if __has_include("trace.hpp")
+        tap.put(sj::LOW, now, s.tick(), unsigned(verdict), false, &s, sizeof(s));
+#endif
         if (verdict == sj::Filter::Verdict::Duplicate) return;
         if (verdict == sj::Filter::Verdict::Error) {
             std::cerr << "LowState rejected: " << (why ? why : "invalid state") << '\n';
