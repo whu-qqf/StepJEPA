@@ -1,0 +1,71 @@
+// File descriptors only. No ROS, devices, map publication or command path.
+#include "init.inc"
+
+int main() {
+    dlio::OdomNode n;
+    double stamp=0, previous_start=0;
+    std::cout<<std::setprecision(16);
+    for(unsigned k=0;;++k) {
+        std::cout<<"\nREADY "<<k<<std::endl;
+        auto count=read_one<unsigned>();
+        if(!count) return 0;
+        if(count>500||k>=600) throw std::runtime_error("packet count");
+        for(unsigned i=0;i<count;++i) {
+            auto r=read_one<std::array<double,7>>();
+            for(double u:r) if(!std::isfinite(u)) throw std::runtime_error("IMU");
+            if(r[0]<=stamp) throw std::runtime_error("IMU order");
+            auto m=std::make_shared<Sample>();
+            stamp=m->header.stamp=r[0];
+            m->angular_velocity={r[1],r[2],r[3]};
+            m->linear_acceleration={r[4]*9.81,r[5]*9.81,r[6]*9.81};
+            n.callbackImu(m);
+        }
+        const double start=read_one<double>();
+        auto size=read_one<unsigned>();
+        if(!std::isfinite(start)||start<=previous_start||size<=64||size>=100000)
+            throw std::runtime_error("scan");
+        previous_start=start;
+        auto cloud=std::make_shared<pcl::PointCloud<PointType>>();
+        cloud->reserve(size);
+        double ms=-1;
+        for(unsigned j=0;j<size;++j) {
+            auto r=read_one<std::array<float,5>>();
+            for(float u:r) if(!std::isfinite(u)) throw std::runtime_error("point");
+            if(r[4]<=ms||r[4]<0||r[4]>200) throw std::runtime_error("point order");
+            ms=r[4];
+            PointType pt;
+            pt.timestamp=0; pt.x=r[0]; pt.y=r[1]; pt.z=r[2]; pt.intensity=r[3];
+            pt.time=ms/1000.;
+            if(pt.time>ms/1000.) pt.time=std::nextafter(pt.time,0.f);
+            cloud->push_back(pt);
+        }
+        if(start+ms/1000.>stamp) throw std::runtime_error("coverage");
+        if(!n.imu_calibrated||n.imu_buffer.empty()) continue;
+        double tick=omp_get_wtime();
+        n.scan_header_stamp=start;
+        n.original_scan=cloud;
+        n.preprocessPoints();
+        if(!n.first_valid_scan) continue;
+        if(n.current_scan->size()<=64) throw std::runtime_error("sparse scan");
+        n.computeMetrics();
+        n.setAdaptiveParams();
+        n.setInputSource();
+        if(n.keyframes.empty()) {
+            n.initializeInputTarget();
+            n.buildKeyframesAndSubmap(n.state);
+            continue;
+        }
+        Eigen::Vector3f prior=n.state.v.lin.w;
+        n.getNextPose();
+        n.updateKeyframes();
+        n.buildKeyframesAndSubmap(n.state);
+        n.prev_scan_stamp=n.scan_stamp;
+        n.geo.first_opt_done=true;
+        const auto &s=n.state;
+        if(!s.v.lin.w.allFinite()||!s.q.coeffs().allFinite()) throw std::runtime_error("state");
+        std::cout<<"\nROW "<<k<<' '<<stamp<<' '<<s.v.lin.w.transpose()<<' '
+            <<s.q.coeffs().transpose()<<' '<<s.b.gyro.transpose()<<' '<<s.b.accel.transpose()
+            <<' '<<(omp_get_wtime()-tick)*1000<<' '<<n.gicp.hasConverged()<<' '
+            <<prior.transpose()<<std::endl;
+    }
+}
