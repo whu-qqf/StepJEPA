@@ -1,0 +1,338 @@
+{
+  "A_02": {
+    "frames": 1195,
+    "raw": 23947392,
+    "kept": 5915727,
+    "negative": 549,
+    "gap_ms": [
+      -7.584858,
+      -3.8343085,
+      0.1934565,
+      3.989177949999998,
+      8.463917
+    ],
+    "end_period_ms": [
+      92.11762,
+      96.18369825,
+      100.279871,
+      104.12102355,
+      109.893914
+    ],
+    "covered": 1194,
+    "cloud_before_covering_imu": 1184,
+    "signed_wait_log_ms": [
+      -0.205843,
+      0.04062615,
+      1.684796,
+      7.092954399999998,
+      13.200836
+    ],
+    "cloud_end_minus_latest_imu_header_ms": [
+      -2.869883,
+      6.282446,
+      9.644742,
+      13.951505699999998,
+      18.305027
+    ],
+    "ready_interval_log_ms": [
+      89.580758,
+      94.274658,
+      100.541293,
+      104.55127399999998,
+      108.156901
+    ],
+    "imu_header_gap_ms": [
+      0.1088,
+      1.959424,
+      4.73088,
+      7.480064,
+      18.271232
+    ],
+    "imu_log_gap_ms": [
+      0.008768,
+      1.853586,
+      4.765622,
+      7.62319,
+      19.025072
+    ],
+    "queries": 5977,
+    "since_imu_log_ms": [
+      0,
+      0.2220916,
+      2.467904,
+      6.1081129999999995,
+      15.287274
+    ],
+    "budget_0_ms": {
+      "available": 5977,
+      "imu_span_header_ms": [
+        0.022546,
+        4.8241748,
+        49.29563,
+        91.2168016,
+        108.711693
+      ],
+      "since_ready_log_ms": [
+        0,
+        5.0237488,
+        50.200935,
+        95.0655488,
+        104.495459
+      ],
+      "span_over_150ms": 0,
+      "imu_gap_over_10ms": 2033,
+      "imu_gap_over_20ms": 0
+    },
+    "budget_10_ms": {
+      "available": 5976,
+      "imu_span_header_ms": [
+        5.563471,
+        14.48726175,
+        59.3721995,
+        104.9719055,
+        118.242834
+      ],
+      "since_ready_log_ms": [
+        10.005601,
+        14.67318375,
+        60.0333795,
+        105.22759575,
+        114.290734
+      ],
+      "span_over_150ms": 0,
+      "imu_gap_over_10ms": 2196,
+      "imu_gap_over_20ms": 0
+    },
+    "budget_40_ms": {
+      "available": 5975,
+      "imu_span_header_ms": [
+        36.155154,
+        44.5941172,
+        88.120392,
+        134.64004359999998,
+        148.898573
+      ],
+      "since_ready_log_ms": [
+        40,
+        45.0232302,
+        90.170499,
+        135.04583370000003,
+        144.495459
+      ],
+      "span_over_150ms": 0,
+      "imu_gap_over_10ms": 2693,
+      "imu_gap_over_20ms": 0
+    },
+    "crosscheck": {
+      "imu_count": 23942,
+      "uncovered": 1,
+      "no_imu_at_cloud": 0,
+      "end_covered_at_cloud_all": 10,
+      "end_covered_at_cloud_joint": 10,
+      "equal_record_times": 0,
+      "positive_wait_log_ms": [
+        0.020543,
+        0.0412236,
+        1.7007465,
+        7.0998763999999985,
+        13.200836
+      ],
+      "zero_boundaries": 0,
+      "first_before_imu": 1,
+      "last_after_imu": 0,
+      "imu_header_gap_count_over_10ms": 574,
+      "imu_header_gap_count_over_20ms": 0,
+      "imu_log_gap_count_over_10ms": 589,
+      "imu_log_gap_count_over_20ms": 0,
+      "budget_0_max_interval_per_query_header_ms": [
+        0.191744,
+        5.6160255999999995,
+        8.132096,
+        13.926912,
+        18.271232
+      ],
+      "budget_10_max_interval_per_query_header_ms": [
+        3.936,
+        5.768896,
+        8.637952,
+        13.98336,
+        18.271232
+      ],
+      "budget_40_max_interval_per_query_header_ms": [
+        5.667584,
+        5.8752,
+        9.607936,
+        14.363392,
+        18.271232
+      ]
+    }
+  },
+  "B_03": {
+    "frames": 1194,
+    "raw": 23929920,
+    "kept": 5895132,
+    "negative": 573,
+    "gap_ms": [
+      -7.241046,
+      -3.3910552000000003,
+      0.09245,
+      3.887214799999999,
+      7.912146
+    ],
+    "end_period_ms": [
+      92.733957,
+      96.59054959999999,
+      100.150269,
+      103.9649718,
+      108.022146
+    ],
+    "covered": 1193,
+    "cloud_before_covering_imu": 1193,
+    "signed_wait_log_ms": [
+      0.024163,
+      0.0559616,
+      1.796074,
+      6.9490688,
+      13.488525
+    ],
+    "cloud_end_minus_latest_imu_header_ms": [
+      3.901936,
+      6.6425548,
+      9.752688,
+      13.592365599999999,
+      20.290422
+    ],
+    "ready_interval_log_ms": [
+      90.007309,
+      94.6580858,
+      100.5087805,
+      104.3076018,
+      107.012235
+    ],
+    "imu_header_gap_ms": [
+      0.146688,
+      2.0117376,
+      4.722816,
+      7.467007999999989,
+      19.927552
+    ],
+    "imu_log_gap_ms": [
+      0.020003,
+      1.9078031000000002,
+      4.7603465,
+      7.62105125,
+      20.084908
+    ],
+    "queries": 5973,
+    "since_imu_log_ms": [
+      0,
+      0.23958760000000004,
+      2.784914,
+      5.634390799999997,
+      14.699138
+    ],
+    "budget_0_ms": {
+      "available": 5973,
+      "imu_span_header_ms": [
+        0.04149,
+        4.549338,
+        49.31637,
+        91.1540944,
+        103.64663
+      ],
+      "since_ready_log_ms": [
+        0,
+        4.9527934,
+        49.844055,
+        94.75358019999999,
+        103.588248
+      ],
+      "span_over_150ms": 0,
+      "imu_gap_over_10ms": 1956,
+      "imu_gap_over_20ms": 0
+    },
+    "budget_10_ms": {
+      "available": 5972,
+      "imu_span_header_ms": [
+        6.023489,
+        14.3045741,
+        59.987031,
+        104.948233,
+        114.809034
+      ],
+      "since_ready_log_ms": [
+        10.011066,
+        14.7561689,
+        60.3444435,
+        105.67407829999999,
+        115.090786
+      ],
+      "span_over_150ms": 0,
+      "imu_gap_over_10ms": 2135,
+      "imu_gap_over_20ms": 0
+    },
+    "budget_40_ms": {
+      "available": 5971,
+      "imu_span_header_ms": [
+        34.674346,
+        44.271562,
+        88.36657,
+        134.314768,
+        143.600172
+      ],
+      "since_ready_log_ms": [
+        40,
+        44.951701,
+        89.835802,
+        134.755306,
+        143.588248
+      ],
+      "span_over_150ms": 0,
+      "imu_gap_over_10ms": 2626,
+      "imu_gap_over_20ms": 0
+    },
+    "crosscheck": {
+      "imu_count": 23929,
+      "uncovered": 1,
+      "no_imu_at_cloud": 0,
+      "end_covered_at_cloud_all": 0,
+      "end_covered_at_cloud_joint": 0,
+      "equal_record_times": 0,
+      "positive_wait_log_ms": [
+        0.024163,
+        0.0559616,
+        1.796074,
+        6.9490688,
+        13.488525
+      ],
+      "zero_boundaries": 0,
+      "first_before_imu": 1,
+      "last_after_imu": 0,
+      "imu_header_gap_count_over_10ms": 579,
+      "imu_header_gap_count_over_20ms": 0,
+      "imu_log_gap_count_over_10ms": 601,
+      "imu_log_gap_count_over_20ms": 1,
+      "budget_0_max_interval_per_query_header_ms": [
+        0.186112,
+        5.566617600000001,
+        7.844096,
+        13.578752,
+        19.927552
+      ],
+      "budget_10_max_interval_per_query_header_ms": [
+        3.979008,
+        5.767936,
+        8.590336,
+        13.72416,
+        19.927552
+      ],
+      "budget_40_max_interval_per_query_header_ms": [
+        5.617664,
+        5.856,
+        9.449216,
+        14.051456,
+        19.927552
+      ]
+    }
+  }
+}
