@@ -1,0 +1,73 @@
+#pragma once
+#include <iostream>
+#include <memory>
+#include <iomanip>
+#include <array>
+#include <vector>
+#include <cmath>
+#include <stdexcept>
+#include <omp.h>
+#define ROOT_DIR ""
+#define RCLCPP_INFO(...) ((void)0)
+#define RCLCPP_WARN(...) ((void)0)
+#define RCLCPP_FATAL(...) throw std::runtime_error("Bad time sync")
+inline double get_time_sec(double t){return t;}
+namespace sensor_msgs::msg {
+struct Imu {
+    using SharedPtr=std::shared_ptr<Imu>;
+    using ConstSharedPtr=std::shared_ptr<const Imu>;
+    struct {double stamp=0;} header;
+    struct {double x=0,y=0,z=0;} angular_velocity, linear_acceleration;
+};
+}
+using Sample=sensor_msgs::msg::Imu;
+template<class T> T read_one() {
+    T value;
+    if(!std::cin.read(reinterpret_cast<char*>(&value), sizeof(T))) throw std::runtime_error("input truncated");
+    return value;
+}
+struct Stream {
+    unsigned scans, count, cursor=0;
+    double start, last=0;
+    std::vector<std::array<double,7>> imu;
+    std::vector<std::array<float,5>> points;
+    Stream(){
+        std::cout<<std::setprecision(16);
+        if(read_one<unsigned>()!=0x31524947) throw std::runtime_error("bad GIR1");
+        scans=read_one<unsigned>(); count=read_one<unsigned>();
+        if(scans<5||scans>2000||count<2||count>50000) throw std::runtime_error("bad stream counts");
+        for(unsigned i=0;i<count;i++){
+            auto row=read_one<std::array<double,7>>();
+            for(auto z:row) if(!std::isfinite(z)) throw std::runtime_error("nonfinite IMU");
+            if(i && row[0]<=imu.back()[0]) throw std::runtime_error("IMU order");
+            imu.push_back(row);
+        }
+    }
+    void scan(){
+        start=read_one<double>();
+        unsigned size=read_one<unsigned>();
+        if(size<65||size>=100000||!std::isfinite(start)) throw std::runtime_error("bad scan");
+        points.resize(size);
+        double ms=-1;
+        for(auto &pt:points){
+            pt=read_one<std::array<float,5>>();
+            for(auto z:pt) if(!std::isfinite(z)) throw std::runtime_error("nonfinite point");
+            if(pt[4]<0||pt[4]<=ms||pt[4]>200) throw std::runtime_error("bad point time");
+            ms=pt[4];
+        }
+    }
+    template<class F> void feed(double scale,F process){
+        while(last<start+points.back()[4]/1000.){
+            const auto &r=imu.at(cursor++);
+            auto m=std::make_shared<Sample>();
+            last=m->header.stamp=r[0];
+            m->angular_velocity={r[1],r[2],r[3]};
+            m->linear_acceleration={r[4]*scale,r[5]*scale,r[6]*scale};
+            process(m);
+        }
+    }
+    void end(){
+        if(std::cin.peek()!=EOF) throw std::runtime_error("trailing data");
+        std::cout<<"END "<<scans<<"\n";
+    }
+};

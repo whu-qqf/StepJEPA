@@ -1,0 +1,71 @@
+#include <queue>
+#include "stream.hpp"
+#include "d/dlio.h"
+#include <pcl/common/transforms.h>
+
+dlio::OdomNode::OdomNode(){
+    gravity_=9.81;
+    imu_calibrate_=calibrate_gyro_=calibrate_accel_=gravity_align_=true;
+    imu_calib_time_=0.5; imu_buffer_size_=5000;
+    imu_accel_sm_.setIdentity();
+    state.b.accel.setZero(); state.b.gyro.setZero();
+    deskew_=vf_use_=true; time_offset_=false;
+    sensor=dlio::SensorType::VELODYNE;
+    extrinsics.baselink2lidar_T.setIdentity();
+    extrinsics.baselink2lidar_T.block<3,1>(0,3)<<-0.011,-0.02329,0.04412;
+    crop_size_=0.; vf_res_=0.25;
+    keyframe_thresh_dist_=1; keyframe_thresh_rot_=45; submap_knn_=submap_kcv_=submap_kcc_=10;
+    gicp_k_correspondences_=16; gicp_max_corr_dist_=0.5; gicp_max_iter_=32;
+    gicp_transformation_ep_=gicp_rotation_ep_=0.01; gicp_init_lambda_factor_=1e-9;
+    geo_Kp_=4.5; geo_Kv_=11.25; geo_Kq_=4; geo_Kab_=2.25; geo_Kgb_=1;
+    geo_abias_max_=5; geo_gbias_max_=0.5;
+    main_loop_running=false;
+#include "d/dlio.inc"
+
+int main(){
+    Stream s;
+    dlio::OdomNode n;
+    auto emit=[&](unsigned scan, unsigned i, double ms,int corrected){
+        std::cout<<"V "<<scan<<' '<<i<<' '<<s.imu[i][0]<<' '
+            <<n.state.v.lin.w.transpose()<<' '<<n.state.q.coeffs().transpose()
+            <<' '<<ms<<" 0 "<<corrected<<'\n';
+    };
+    for(unsigned scan=0;scan<s.scans;++scan){
+        s.scan();
+        s.feed(9.81,[&](auto m){
+            n.callbackImu(m);
+            if(n.geo.first_opt_done) emit(scan-1,s.cursor-1,0,-1);
+        });
+        if(!n.imu_calibrated||n.imu_buffer.empty()) continue;
+        double tick=omp_get_wtime();
+        auto cloud=std::make_shared<pcl::PointCloud<PointType>>();
+        for(auto &r:s.points){
+            PointType pt;
+            pt.timestamp=0; pt.x=r[0]; pt.y=r[1]; pt.z=r[2];
+            pt.intensity=r[3]; pt.time=r[4]/1000.;
+            if (pt.time > r[4]/1000.) pt.time=std::nextafter(pt.time,0.f);
+            cloud->push_back(pt);
+        }
+        n.scan_header_stamp=s.start;
+        n.original_scan=cloud;
+        n.preprocessPoints();
+        if(!n.first_valid_scan) continue;
+        if(n.current_scan->size()<=64) throw std::runtime_error("sparse scan");
+        n.computeMetrics();
+        n.setAdaptiveParams();
+        n.setInputSource();
+        if(n.keyframes.empty()){
+            n.initializeInputTarget();
+            n.buildKeyframesAndSubmap(n.state);
+            continue;
+        }
+        n.getNextPose();
+        n.updateKeyframes();
+        n.buildKeyframesAndSubmap(n.state);
+        if(!n.state.v.lin.w.allFinite() || !n.state.q.coeffs().allFinite()) throw std::runtime_error("nonfinite DLIO");
+        n.prev_scan_stamp=n.scan_stamp;
+        n.geo.first_opt_done=true;
+        emit(scan,s.cursor-1,(omp_get_wtime()-tick)*1000,n.gicp.hasConverged());
+    }
+    s.end();
+}

@@ -1,0 +1,42 @@
+#include "stream.hpp"
+#include <deque>
+#include "p/point.h"
+
+int main(){
+    Stream s;
+    // G1 overlay with same IMU-to-lidar translation as the synthetic and FAST runs
+    prop_at_freq_of_imu=check_satu=space_down_sample=imu_en=gravity_align=true;
+    use_imu_as_input=extrinsic_est_en=non_station_start=false;
+    init_map_size=10; match_s=81; satu_acc=3; satu_gyro=35; plane_thr=0.1f;
+    filter_size_surf_min=filter_size_map_min=0.5; cube_len=1000; DET_RANGE=100;
+    fov_deg=360; imu_time_inte=0.005; laser_point_cov=0.01; acc_norm=1;
+    vel_cov=20; acc_cov_input=0.1; gyr_cov_input=0.01;
+    gyr_cov_output=1000; acc_cov_output=500; b_gyr_cov=b_acc_cov=0.0001;
+    imu_meas_acc_cov=imu_meas_omg_cov=0.01; lidar_type=5;
+    gravity_init=gravity={0,0,-9.81}; extrinT={-0.011,-0.02329,0.04412};
+    extrinR={1,0,0,0,1,0,0,0,1};
+    #include "p/init.inc"
+    for(unsigned scan=0;scan<s.scans;++scan){
+        s.scan();
+        s.feed(1,[](auto m){imu_deque.push_back(m);});
+        last_timestamp_imu=s.last;
+        double tick=omp_get_wtime();
+        auto cloud=std::make_shared<PointCloudXYZI>();
+        for(auto &r:s.points){
+            PointType pt{};
+            pt.x=r[0]; pt.y=r[1]; pt.z=r[2]; pt.intensity=r[3]; pt.curvature=r[4];
+            cloud->push_back(pt);
+        }
+        lidar_buffer.push_back(cloud);
+        time_buffer.push_back(s.start);
+        int negative=0;
+        #include "p/loop.inc"
+            auto &x=kf_output.x_;
+            if(!x.vel.allFinite() || !x.rot.coeffs().allFinite()) throw std::runtime_error("nonfinite Point-LIO");
+            std::cout<<"V "<<scan<<' '<<s.cursor-1<<' '<<time_current<<' '
+                     <<x.vel.transpose()<<' '<<x.rot.coeffs().transpose()<<' '
+                     <<(omp_get_wtime()-tick)*1000<<' '<<negative<<' '<<effct_feat_num<<'\n';
+        } else throw std::runtime_error("sync");
+    }
+    s.end();
+}
