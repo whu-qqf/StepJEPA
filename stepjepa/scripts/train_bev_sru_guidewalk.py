@@ -33,6 +33,8 @@ parser.add_argument("--action-delay-steps", type=int, default=0,
 parser.add_argument("--camera-jitter", action="store_true",
                     help="Reserved; currently rejected until camera calibration ranges are specified")
 parser.add_argument("--straight-coverage", action="store_true")
+parser.add_argument("--lowspeed-straight-rewards", action="store_true",
+                    help="Enable gated low-speed tracking and straight-line rewards")
 parser.add_argument("--student-symmetry-augmentation", action="store_true",
                     help="Augment student and critic minibatches with the G1 left-right mirror")
 checkpoints = parser.add_mutually_exclusive_group()
@@ -75,6 +77,8 @@ if args.stage2_action_std_max < args.stage2_action_std:
     parser.error("Stage 2 action standard deviation cap must be at least its initial value")
 if args.actor_state_noise and args.wys_observation_noise:
     parser.error("--actor-state-noise and --wys-observation-noise are mutually exclusive")
+if args.lowspeed_straight_rewards and not args.straight_coverage:
+    parser.error("--lowspeed-straight-rewards requires --straight-coverage")
 
 stage1_iterations = 5 if args.smoke else args.stage1_iterations
 stage2_iterations = 5 if args.smoke else args.stage2_iterations
@@ -195,9 +199,16 @@ def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, r
     return torch.stack(bc_values).mean().item(), torch.stack(value_values).mean().item()
 
 
+def weighted_bc(weights, error, mirror_error=None):
+    mse = error.square().mean(-1)
+    if mirror_error is not None:
+        mse = .5 * (mse + mirror_error.square().mean(-1))
+    return (weights * mse).mean()
+
+
 def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_prob,
                   old_values, advantages, returns, teacher_actions, mode, symmetry=False,
-                  epochs=5, mini_batches=4):
+                  epochs=5, mini_batches=4, bc_sample_weights=None):
     mirrored_student = mirrored_critic = mirrored_teacher = None
     mirrored_old_values = None
     if symmetry:
@@ -252,6 +263,11 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 bc_loss_orig = (distribution.mean - teacher_actions[batch_ids]).square().mean()
                 bc_loss_mirror = (mirrored_mean - mirrored_teacher[batch_ids]).square().mean()
                 bc_loss = 0.5 * (bc_loss_orig + bc_loss_mirror)
+                if bc_sample_weights is None:
+                    bc_term = BC_WEIGHT * bc_loss
+                else:
+                    bc_term = weighted_bc(bc_sample_weights[batch_ids], distribution.mean - teacher_actions[batch_ids],
+                                          mirrored_mean - mirrored_teacher[batch_ids])
                 sym_loss = (mirrored_mean - mirror_actions(distribution.mean)).square().mean()
                 mirrored_clipped_value = mirrored_old_values[batch_ids] + (
                     mirrored_value - mirrored_old_values[batch_ids]
@@ -266,7 +282,9 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 bc_loss_orig = bc_loss
                 bc_loss_mirror = bc_loss.new_zeros(())
                 sym_loss = ppo_loss.new_zeros(())
-            loss = (ppo_loss + value_loss - ENTROPY_COEF * entropy + BC_WEIGHT * bc_loss
+                bc_term = (BC_WEIGHT * bc_loss if bc_sample_weights is None else
+                           weighted_bc(bc_sample_weights[batch_ids], distribution.mean - teacher_actions[batch_ids]))
+            loss = (ppo_loss + value_loss - ENTROPY_COEF * entropy + bc_term
                     + STAGE2_SYM_LOSS_WEIGHT * sym_loss)
             if not torch.isfinite(loss):
                 raise RuntimeError("Non-finite Stage 2 loss")
@@ -337,6 +355,21 @@ def main():
         terrain = training_copy(TRAINING_TERRAINS_CFG, True)
         terrain.class_type = StraightTerrainGenerator
         command.class_type = StraightCoverageCommand
+        if args.lowspeed_straight_rewards:
+            from isaaclab.managers import RewardTermCfg
+            import importlib
+            rewards = importlib.import_module("fpm.mdp.rewards")
+            for func, weight, std in (
+                (rewards.track_lin_vel_xy_fine_exp, 1., .15),
+                (rewards.straight_heading_drift_2s_exp, .75, .06),
+                (rewards.straight_lateral_drift_2s_exp, .50, .08),
+                (rewards.straight_ang_vel_z_exp, .25, .15),
+            ):
+                setattr(cfg.rewards, func.__name__, RewardTermCfg(
+                    func=func, weight=weight, params={"command_name": "base_velocity", "std": std}))
+            cfg.rewards.stand_still.params["threshold"] = .08
+            print("[F] flat_bc_weight=0.5 complex_bc_weight=2.0 flat_time_s=3..7 transition=0.5", flush=True)
+            command.low_speed_rewards = True
     else:
         terrain = deepcopy(TRAINING_TERRAINS_CFG)
     terrain.seed = seed
@@ -421,6 +454,7 @@ def main():
         "command_fractions": {"standing": command.rel_standing_envs, "turning": command.rel_turning_envs},
         "command_resampling_time_s": list(command.resampling_time_range),
         "student_symmetry_augmentation": args.student_symmetry_augmentation,
+        "lowspeed_straight_rewards": args.lowspeed_straight_rewards,
         "command_ranges": {"lin_vel_x": [0.0, 1.0], "lin_vel_y": [-0.2, 0.2],
                            "ang_vel_z": [-1.0, 1.0], "heading_command": False},
         "stage1": {"name": "risk_takeover_DAgger_plus_critic_GAE", "risk_enter": args.risk_enter,
@@ -440,6 +474,15 @@ def main():
         config.update(straight_coverage=True, terrain_columns=columns(terrain), terrain_rows=terrain.num_rows,
                       command_fractions={name: p for name, p, _, _ in BINS},
                       vx_ranges={name: [lo, hi] for name, _, lo, hi in BINS})
+    if args.lowspeed_straight_rewards:
+        config["stage2"].update(flat_bc_weight=0.5, complex_bc_weight=2.0,
+                                reward_terms={"track_lin_vel_xy_fine_exp": 1.0,
+                                              "stand_still_threshold": 0.08,
+                                              "straight_heading_drift_2s_exp": 0.75,
+                                              "straight_lateral_drift_2s_exp": 0.50,
+                                              "straight_ang_vel_z_exp": 0.25},
+                                flat_resampling_time_s=[3.0, 7.0],
+                                transition_probability=0.5, low_accel_max=0.65, acceleration_bin_ratio=[3, 1])
     if not config_path.exists():
         config_path.write_text(json.dumps(config, indent=2) + "\n")
 
@@ -547,7 +590,7 @@ def main():
 
         def rollout(stage):
             nonlocal obs
-            student_rows, critic_rows, targets = [], [], []
+            student_rows, critic_rows, targets, flat_rows = [], [], [], []
             actions, log_probs, values, rewards, dones = [], [], [], [], []
             takeover_steps = 0
             for _ in range(ROLLOUT_STEPS):
@@ -572,6 +615,8 @@ def main():
                     student_rows.append(obs["student"].clone())
                     critic_rows.append(obs["critic"].clone())
                     targets.append(target.clone())
+                if args.lowspeed_straight_rewards:
+                    flat_rows.append(env.unwrapped.command_manager.get_term("base_velocity").sampler.flat.clone())
                 if diag:
                     diag.prepare(action, execute_teacher if stage == 1 else None)
                 obs, reward, done, extras = env.step(action)
@@ -600,6 +645,8 @@ def main():
                 "mean_reward": torch.stack(rewards).mean().item(),
                 "takeover_fraction": takeover_steps / (ROLLOUT_STEPS * env.num_envs) if stage == 1 else None,
             }
+            if args.lowspeed_straight_rewards:
+                data["flat_env"] = torch.stack(flat_rows)
             if stage == 2:
                 data["actions"] = torch.stack(actions)
                 data["log_prob"] = torch.stack(log_probs)
@@ -660,7 +707,10 @@ def main():
             metrics = update_stage2(policy, optimizer, flat("student"), flat("critic"),
                                     flat("actions"), flat("log_prob"), flat("values"),
                                     advantages.flatten(), returns.flatten(), flat("teacher"), args.mode,
-                                    symmetry=args.student_symmetry_augmentation)
+                                    symmetry=args.student_symmetry_augmentation,
+                                    bc_sample_weights=(0.5 * flat("flat_env").float() +
+                                                       2.0 * (~flat("flat_env")).float())
+                                    if args.lowspeed_straight_rewards else None)
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
             row = {"stage": 2, "iteration": iteration, **metrics,
                    "mean_reward": data["mean_reward"], "mean_ep_len": mean_len,

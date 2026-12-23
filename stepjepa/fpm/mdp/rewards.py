@@ -24,6 +24,31 @@ def stand_still_nominal_pose(
     return torch.exp(-error / std) * standing.float()
 
 
+def track_lin_vel_xy_fine_exp(env: ManagerBasedRLEnv, command_name: str, std: float) -> torch.Tensor:
+    """Narrow-window planar velocity tracking used only by the F probe."""
+    command = env.command_manager.get_command(command_name)
+    moving = torch.linalg.norm(command[:, :2], dim=1) >= 0.10
+    error = torch.linalg.norm(env.scene["robot"].data.root_lin_vel_b[:, :2] - command[:, :2], dim=1)
+    return torch.exp(-torch.square(error / std)) * moving.float()
+
+
+def straight_heading_drift_2s_exp(env: ManagerBasedRLEnv, command_name: str, std: float) -> torch.Tensor:
+    dpsi, _, valid = env.command_manager.get_term(command_name).straight_drift_terms(env)
+    return torch.exp(-torch.square(dpsi / std)) * valid.float()
+
+
+def straight_lateral_drift_2s_exp(env: ManagerBasedRLEnv, command_name: str, std: float) -> torch.Tensor:
+    _, dy, valid = env.command_manager.get_term(command_name).straight_drift_terms(env)
+    return torch.exp(-torch.square(dy / std)) * valid.float()
+
+
+def straight_ang_vel_z_exp(env: ManagerBasedRLEnv, command_name: str, std: float) -> torch.Tensor:
+    command = env.command_manager.get_command(command_name)
+    straight = (command[:, 0] >= 0.10) & (command[:, 1] == 0.0) & (command[:, 2] == 0.0)
+    wz = env.scene["robot"].data.root_ang_vel_b[:, 2]
+    return torch.exp(-torch.square(wz / std)) * straight.float()
+
+
 def action_rate_l2_bounded(env: ManagerBasedRLEnv, max_delta: float = 5.0) -> torch.Tensor:
     delta = env.action_manager.action - env.action_manager.prev_action
     delta = torch.nan_to_num(delta, nan=max_delta, posinf=max_delta, neginf=-max_delta).clamp(-max_delta, max_delta)
