@@ -1,0 +1,809 @@
+{
+  "scope": "Orin CPU synthetic only, virtual time, no robot or middleware",
+  "revision": "e1db9bc05f50bdf483b2c30e9391d85b95c18487",
+  "libraries": {
+    "python": "3.10.21",
+    "torch": "2.8.0",
+    "numpy": "1.26.4",
+    "opencv": "4.10.0",
+    "scipy": "1.15.3"
+  },
+  "command_source": "c5aa48eb9a789aca22df881270ab53d78e97987f1a58e1d10f8597b6bed575a1",
+  "plan_145s": {
+    "bytes_per_s": {
+      "native": 3852000,
+      "receiver": 1070000,
+      "camera": 16122360,
+      "camera_cdr": 31229400,
+      "camera_log": 17280,
+      "robot": 218000,
+      "torso_raw": 1038000,
+      "torso": 32000,
+      "odom": 106480,
+      "bridge": 6160,
+      "select": 6000,
+      "event": 432000,
+      "decision": 18100,
+      "model": 2199300
+    },
+    "total_Bps": 56347080,
+    "shared_bytes": 59706632,
+    "required_free": 10072827376
+  },
+  "fixture_virtual_seconds": 142,
+  "percentiles": [
+    "p50",
+    "p95",
+    "p99",
+    "max"
+  ],
+  "fixture_results": {
+    "OFF": {
+      "replies": 7100,
+      "writes": 70990,
+      "drive_digest": "11423926625641085923",
+      "packets_sha256": "308903a8476b10a0eb7457e5324548753075a2b1d3572a79fb6fb7757c002e05",
+      "drive_cost_ns": [
+        113019,
+        187381,
+        243154,
+        1697028
+      ],
+      "drive_over": 0,
+      "active_reply": {
+        "ns": [
+          68362316.5,
+          69875047.35,
+          73258490.47,
+          127317041.0
+        ],
+        "over": 3698
+      },
+      "wall_s": 281.95429487499996,
+      "parent_cpu_s": 257.176372288,
+      "max_rss_KiB": 504732
+    },
+    "ON": {
+      "replies": 7100,
+      "writes": 70990,
+      "drive_digest": "11423926625641085923",
+      "packets_sha256": "308903a8476b10a0eb7457e5324548753075a2b1d3572a79fb6fb7757c002e05",
+      "drive_cost_ns": [
+        116094,
+        220604,
+        264219,
+        2011869
+      ],
+      "drive_over": 1,
+      "active_reply": {
+        "ns": [
+          69380233.0,
+          70715556.6,
+          73808927.62999998,
+          118495272.0
+        ],
+        "over": 3698
+      },
+      "wall_s": 292.87767782700007,
+      "parent_cpu_s": 268.09958889600006,
+      "max_rss_KiB": 559828
+    }
+  },
+  "on_equals_off": {
+    "writes": true,
+    "replies": true,
+    "packets_sha256": true,
+    "drive_digest": true
+  },
+  "chunks": {
+    "bridge": {
+      "blocks": 1151,
+      "bytes": 197151,
+      "drained": 7100,
+      "dropped": 0,
+      "last_id": 7100,
+      "max_commit_ms": 13.562288999992234,
+      "peak": 62,
+      "produced": 7100,
+      "queued": 7100,
+      "rejected": 0
+    },
+    "camera": {
+      "blocks": 1661,
+      "bytes": 8636076,
+      "drained": 6683,
+      "dropped": 0,
+      "last_id": 6683,
+      "max_commit_ms": 55.11222900008761,
+      "peak": 24,
+      "produced": 6683,
+      "queued": 6683,
+      "rejected": 0
+    },
+    "camera_cdr": {
+      "blocks": 1453,
+      "bytes": 7788271,
+      "drained": 6683,
+      "dropped": 0,
+      "last_id": 6683,
+      "max_commit_ms": 44.348490999936985,
+      "peak": 22,
+      "produced": 6683,
+      "queued": 6683,
+      "rejected": 0
+    },
+    "camera_log": {
+      "blocks": 0,
+      "bytes": 0,
+      "drained": 0,
+      "dropped": 0,
+      "last_id": 0,
+      "max_commit_ms": 0,
+      "peak": 0,
+      "produced": 0,
+      "queued": 0,
+      "rejected": 0
+    },
+    "decision": {
+      "blocks": 1184,
+      "bytes": 596099,
+      "drained": 7100,
+      "dropped": 0,
+      "last_id": 7100,
+      "max_commit_ms": 24.101844000028905,
+      "peak": 40,
+      "produced": 7100,
+      "queued": 7100,
+      "rejected": 0
+    },
+    "event": {
+      "blocks": 1153,
+      "bytes": 1329045,
+      "drained": 21310,
+      "dropped": 0,
+      "last_id": 21310,
+      "max_commit_ms": 16.105371999969975,
+      "peak": 206,
+      "produced": 21310,
+      "queued": 21310,
+      "rejected": 0
+    },
+    "model": {
+      "blocks": 1053,
+      "bytes": 33425148,
+      "drained": 3702,
+      "dropped": 0,
+      "last_id": 3702,
+      "max_commit_ms": 16.269984000018667,
+      "peak": 7,
+      "produced": 3702,
+      "queued": 3702,
+      "rejected": 0
+    },
+    "native": {
+      "blocks": 1256,
+      "bytes": 14384648,
+      "drained": 250434,
+      "dropped": 0,
+      "last_id": 250434,
+      "max_commit_ms": 30.075378999981695,
+      "peak": 968,
+      "produced": 250434,
+      "queued": 250434,
+      "rejected": 0
+    },
+    "odom": {
+      "blocks": 1153,
+      "bytes": 343500,
+      "drained": 7100,
+      "dropped": 0,
+      "last_id": 7100,
+      "max_commit_ms": 13.5084989999541,
+      "peak": 65,
+      "produced": 7100,
+      "queued": 7100,
+      "rejected": 0
+    },
+    "receiver": {
+      "blocks": 1183,
+      "bytes": 3963373,
+      "drained": 71002,
+      "dropped": 0,
+      "last_id": 71002,
+      "max_commit_ms": 17.603675000032126,
+      "peak": 501,
+      "produced": 71002,
+      "queued": 71002,
+      "rejected": 0
+    },
+    "robot": {
+      "blocks": 1153,
+      "bytes": 279546,
+      "drained": 7100,
+      "dropped": 0,
+      "last_id": 7100,
+      "max_commit_ms": 15.311752999991768,
+      "peak": 73,
+      "produced": 7100,
+      "queued": 7100,
+      "rejected": 0
+    },
+    "select": {
+      "blocks": 1185,
+      "bytes": 251021,
+      "drained": 7100,
+      "dropped": 0,
+      "last_id": 7100,
+      "max_commit_ms": 14.352110000004359,
+      "peak": 44,
+      "produced": 7100,
+      "queued": 7100,
+      "rejected": 0
+    },
+    "torso": {
+      "blocks": 1153,
+      "bytes": 127319,
+      "drained": 7100,
+      "dropped": 0,
+      "last_id": 7100,
+      "max_commit_ms": 11.435061999918616,
+      "peak": 56,
+      "produced": 7100,
+      "queued": 7100,
+      "rejected": 0
+    },
+    "torso_raw": {
+      "blocks": 1153,
+      "bytes": 257130,
+      "drained": 7100,
+      "dropped": 0,
+      "last_id": 7100,
+      "max_commit_ms": 14.051576999918325,
+      "peak": 47,
+      "produced": 7100,
+      "queued": 7100,
+      "rejected": 0
+    }
+  },
+  "writer_cpu_s": 65.37157024000001,
+  "writer_wall_s": 293.520107158,
+  "storage": {
+    "complete": true,
+    "issues": [],
+    "counts": {
+      "native": 250434,
+      "receiver": 71002,
+      "camera": 6683,
+      "camera_cdr": 6683,
+      "camera_log": 0,
+      "robot": 7100,
+      "torso_raw": 7100,
+      "torso": 7100,
+      "odom": 7100,
+      "bridge": 7100,
+      "select": 7100,
+      "event": 21310,
+      "decision": 7100,
+      "model": 3702
+    }
+  },
+  "verified": true,
+  "replay": {
+    "models": 3702,
+    "active": 3698,
+    "writes": 70990,
+    "duplicate_ticks": 1,
+    "reused_camera": 417,
+    "backend": "cpu",
+    "recorded_backend": "cpu",
+    "first": null,
+    "tensors": {
+      "axes": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "processed": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "command": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "wire": {
+        "atol": 0.0,
+        "count": 3698,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.age": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.state": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.fpm": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.fpm_input": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.depth": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.intrinsic": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.rotation": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.translation": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.affine": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.states": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.coarse": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.height": {
+        "atol": 0.0001,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.support": {
+        "atol": 0.0001,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.feet_body": {
+        "atol": 1e-05,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.feet_map": {
+        "atol": 1e-05,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.valid": {
+        "atol": 0.0,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.actor": {
+        "atol": 0.0001,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.encoded": {
+        "atol": 0.0001,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "rebuilt.action": {
+        "atol": 1e-05,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "direct.height": {
+        "atol": 0.0001,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "direct.support": {
+        "atol": 0.0001,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "direct.feet_body": {
+        "atol": 1e-05,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "direct.action": {
+        "atol": 1e-05,
+        "count": 3702,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "sdk.tick": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "sdk.q": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "sdk.dq": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "sdk.tau": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "sdk.quat": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "sdk.gyro": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "sdk.accel": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "camera.metres": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "bridge.linear": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "read.linear": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "read.current": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "read.pose": {
+        "atol": 0.0,
+        "count": 7100,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "raw": {
+        "atol": 0.0,
+        "count": 3698,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "clipped": {
+        "atol": 0.0,
+        "count": 3698,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "position_mask": {
+        "atol": 0.0,
+        "count": 3698,
+        "max_abs": 0.0,
+        "bad": 0,
+        "first": null
+      },
+      "curve": {
+        "atol": 1e-06,
+        "count": 1,
+        "max_abs": 9.666666689334136e-09,
+        "bad": 0,
+        "first": null
+      }
+    },
+    "start": 6853,
+    "no_write": [],
+    "unconsumed": [],
+    "unanswered": [],
+    "foot_s": null,
+    "windows": 32,
+    "terminal": [
+      "gyro",
+      "failure"
+    ],
+    "trigger": {
+      "seq": 7059,
+      "pending": 7059,
+      "tick": 70584,
+      "violations": [
+        [
+          3,
+          "dq",
+          -10.206000328063965,
+          -10.0,
+          10.0
+        ]
+      ]
+    },
+    "cases": {
+      "7058": {
+        "vx_mps": 0.2618871013333333,
+        "pad": "live sticks",
+        "writes": 10,
+        "overrides": 4,
+        "latched_writes": 4
+      },
+      "7059": {
+        "vx_mps": 0.2618871013333333,
+        "pad": "live sticks",
+        "writes": 10,
+        "overrides": 0,
+        "latched_writes": 10
+      },
+      "7060": {
+        "vx_mps": 0.0,
+        "pad": "feedback latch",
+        "writes": 10,
+        "overrides": 0,
+        "latched_writes": 10
+      }
+    }
+  },
+  "paced_transport_5s_disk": {
+    "False": {
+      "parent_cpu_s": 0.04405772799999999,
+      "50": {
+        "interval_ms": [
+          19.999639,
+          20.029649,
+          20.046405,
+          20.092341
+        ],
+        "cost_ms": [
+          0.00088,
+          0.003186,
+          0.005535,
+          0.017184
+        ],
+        "over_budget": 0,
+        "long_intervals": 114,
+        "over_150pct": 0
+      },
+      "500": {
+        "interval_ms": [
+          1.999142,
+          2.019173,
+          2.033767,
+          2.568606
+        ],
+        "cost_ms": [
+          0.001152,
+          0.005827,
+          0.013024,
+          0.052607
+        ],
+        "over_budget": 0,
+        "long_intervals": 975,
+        "over_150pct": 0
+      }
+    },
+    "True": {
+      "parent_cpu_s": 0.399597248,
+      "50": {
+        "interval_ms": [
+          19.998711,
+          20.248039,
+          20.318621,
+          20.421298
+        ],
+        "cost_ms": [
+          0.083055,
+          0.121565,
+          0.169286,
+          0.198045
+        ],
+        "over_budget": 0,
+        "long_intervals": 113,
+        "over_150pct": 0
+      },
+      "500": {
+        "interval_ms": [
+          1.999653,
+          2.006341,
+          2.014615,
+          2.356801
+        ],
+        "cost_ms": [
+          0.113598,
+          0.353789,
+          0.465429,
+          1.114961
+        ],
+        "over_budget": 0,
+        "long_intervals": 1099,
+        "over_150pct": 0
+      },
+      "check": {
+        "complete": true,
+        "issues": [],
+        "counts": {
+          "native": 7500,
+          "model": 250,
+          "receiver": 2500,
+          "camera": 300,
+          "camera_cdr": 600
+        }
+      },
+      "stats": {
+        "camera": {
+          "blocks": 39,
+          "bytes": 80636659,
+          "drained": 300,
+          "dropped": 0,
+          "last_id": 300,
+          "max_commit_ms": 105.3161730001193,
+          "peak": 10,
+          "produced": 300,
+          "queued": 300,
+          "rejected": 0
+        },
+        "camera_cdr": {
+          "blocks": 39,
+          "bytes": 156159359,
+          "drained": 600,
+          "dropped": 0,
+          "last_id": 600,
+          "max_commit_ms": 42.57601199992678,
+          "peak": 30,
+          "produced": 600,
+          "queued": 600,
+          "rejected": 0
+        },
+        "model": {
+          "blocks": 19,
+          "bytes": 11000014,
+          "drained": 250,
+          "dropped": 0,
+          "last_id": 250,
+          "max_commit_ms": 41.19209400005275,
+          "peak": 18,
+          "produced": 250,
+          "queued": 250,
+          "rejected": 0
+        },
+        "native": {
+          "blocks": 18,
+          "bytes": 290167,
+          "drained": 7500,
+          "dropped": 0,
+          "last_id": 7500,
+          "max_commit_ms": 12.110367000104816,
+          "peak": 582,
+          "produced": 7500,
+          "queued": 7500,
+          "rejected": 0
+        },
+        "receiver": {
+          "blocks": 18,
+          "bytes": 98569,
+          "drained": 2500,
+          "dropped": 0,
+          "last_id": 2500,
+          "max_commit_ms": 8.862410999881831,
+          "peak": 190,
+          "produced": 2500,
+          "queued": 2500,
+          "rejected": 0
+        }
+      },
+      "MBps": 48.29085656817623,
+      "peak_rss_KiB": 122592,
+      "writer_cpu_s": 3.742178,
+      "writer_rss_KiB": 119412
+    }
+  },
+  "tests": {
+    "storage_and_shared_sensors": "13/13",
+    "success_marker": true,
+    "exit": 0
+  }
+}
