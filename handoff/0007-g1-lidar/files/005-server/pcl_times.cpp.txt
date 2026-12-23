@@ -1,0 +1,47 @@
+// Offline only. Input columns x,y,z,intensity,raw relative ns as float32.
+// Output is the sorted curvature (ms) per voxel. No ROS or device interfaces.
+#include <pcl/filters/voxel_grid.h>
+#include <pcl/point_types.h>
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+extern "C" int pcl_times(const float* rows, std::size_t n, float* ms) noexcept {
+    if (!rows || !ms || n == 0 || n > 1000000) return -1;
+    try {
+        using Point = pcl::PointXYZINormal;
+        using Cloud = pcl::PointCloud<Point>;
+        Cloud::Ptr in(new Cloud);
+        in->reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const float* r = rows + 5 * i;
+            const float range2 = r[0]*r[0] + r[1]*r[1] + r[2]*r[2];
+            if (!std::isfinite(range2) || range2 > 300.f*300.f ||
+                !std::isfinite(r[4]) || r[4] < 0 || r[4] > 2.e8f) return -2;
+            if (range2 <= 0.25f) continue;
+            Point p{};
+            p.x = r[0];
+            p.y = r[1];
+            p.z = r[2];
+            p.intensity = r[3];
+            p.normal_x = p.normal_y = p.normal_z = 0;
+            p.curvature = r[4] * 1.e-6f;
+            in->push_back(p);
+        }
+        if (in->empty()) return 0;
+        pcl::VoxelGrid<Point> grid;
+        grid.setLeafSize(0.5f, 0.5f, 0.5f);
+        grid.setInputCloud(in);
+        Cloud out;
+        grid.filter(out);
+        if (out.size() > n) return -3;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            if (!std::isfinite(out[i].curvature)) return -4;
+            ms[i] = out[i].curvature;
+        }
+        std::sort(ms, ms + out.size());
+        return static_cast<int>(out.size());
+    } catch (...) {
+        return -5;
+    }
+}
