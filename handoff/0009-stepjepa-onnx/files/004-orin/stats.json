@@ -1,0 +1,1198 @@
+{
+ "fixture_sha256": "87f04b5cb6c6358e1941466e02789e2d691509212353b91e700766d6ba324134",
+ "models": {
+  "actor": "9108b41025f76d761bb944b22026c1cf96d5ec6d290984c103b7c63f19f96184",
+  "foothold_predictor": "8a2c0524dd2312e684de142b723b6bf40bc0db82169e670e2b7a1dad385f5d2b",
+  "bev_sru": "28728a683464f219cb143218062588acc619c46a342fdef45938205c821193d0"
+ },
+ "atol": 0.0001,
+ "rtol": 0.0001,
+ "timing": "Runtime::step ms",
+ "modes": {
+  "cpu": {
+   "runtime_sha256": "8b71122fb86b22dab6d46127af3854b37cbda452ed0dede92068e219b69b27c8",
+   "plan_sha256": null,
+   "rounds": 4,
+   "all_pass": true,
+   "timing_ms": {
+    "n": 3200,
+    "p50": 26.007829,
+    "p95": 27.0065435,
+    "p99": 27.49130959,
+    "max": 29.225773,
+    "over_20ms": 3200
+   },
+   "delays": {
+    "0": {
+     "timing_ms": {
+      "n": 1600,
+      "p50": 26.010886,
+      "p95": 27.015672,
+      "p99": 27.554880230000002,
+      "max": 29.225773,
+      "over_20ms": 1600
+     },
+     "fields": {
+      "coarse": {
+       "over": 0,
+       "max_abs": 0.0,
+       "first_round_frame": null
+      },
+      "feet_body": {
+       "over": 0,
+       "max_abs": 1.6391277313232422e-07,
+       "first_round_frame": null
+      },
+      "height": {
+       "over": 0,
+       "max_abs": 8.344650268554688e-07,
+       "first_round_frame": null
+      },
+      "support_probability": {
+       "over": 0,
+       "max_abs": 1.1920928955078125e-06,
+       "first_round_frame": null
+      },
+      "actor_observation": {
+       "over": 0,
+       "max_abs": 8.344650268554688e-07,
+       "first_round_frame": null
+      },
+      "action": {
+       "over": 0,
+       "max_abs": 2.86102294921875e-06,
+       "first_round_frame": null
+      }
+     },
+     "max_virtual_target_diff_deg": 4.0981135020076506e-05,
+     "action_mae": 1.9900932313938593e-07,
+     "action_rmse": 2.9967206014935863e-07,
+     "bitwise_repeat": true
+    },
+    "1": {
+     "timing_ms": {
+      "n": 1600,
+      "p50": 26.0034025,
+      "p95": 26.982196899999998,
+      "p99": 27.35454626,
+      "max": 28.958471,
+      "over_20ms": 1600
+     },
+     "fields": {
+      "coarse": {
+       "over": 0,
+       "max_abs": 0.0,
+       "first_round_frame": null
+      },
+      "feet_body": {
+       "over": 0,
+       "max_abs": 1.6391277313232422e-07,
+       "first_round_frame": null
+      },
+      "height": {
+       "over": 0,
+       "max_abs": 7.748603820800781e-07,
+       "first_round_frame": null
+      },
+      "support_probability": {
+       "over": 0,
+       "max_abs": 1.1920928955078125e-06,
+       "first_round_frame": null
+      },
+      "actor_observation": {
+       "over": 0,
+       "max_abs": 6.556510925292969e-07,
+       "first_round_frame": null
+      },
+      "action": {
+       "over": 0,
+       "max_abs": 3.337860107421875e-06,
+       "first_round_frame": null
+      }
+     },
+     "max_virtual_target_diff_deg": 4.781132419008926e-05,
+     "action_mae": 2.0196920276844297e-07,
+     "action_rmse": 3.0256152652817206e-07,
+     "bitwise_repeat": true
+    }
+   },
+   "per_round": [
+    {
+     "0": {
+      "timing_ms": {
+       "p50": 26.20565,
+       "p95": 27.058733999999998,
+       "p99": 27.415835949999998,
+       "max": 27.965546
+      },
+      "over_20ms": 400,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.1920928955078125e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 2.86102294921875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.0981135020076506e-05,
+      "pass": true
+     },
+     "1": {
+      "timing_ms": {
+       "p50": 26.145373499999998,
+       "p95": 26.9881584,
+       "p99": 27.31232627,
+       "max": 27.834437
+      },
+      "over_20ms": 400,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 7.748603820800781e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.1920928955078125e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 6.556510925292969e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 3.337860107421875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.781132419008926e-05,
+      "pass": true
+     }
+    },
+    {
+     "0": {
+      "timing_ms": {
+       "p50": 26.2703085,
+       "p95": 27.118732249999997,
+       "p99": 28.01127225,
+       "max": 29.225773
+      },
+      "over_20ms": 400,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.1920928955078125e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 2.86102294921875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.0981135020076506e-05,
+      "pass": true
+     },
+     "1": {
+      "timing_ms": {
+       "p50": 26.262179,
+       "p95": 27.10821755,
+       "p99": 27.683982339999996,
+       "max": 28.958471
+      },
+      "over_20ms": 400,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 7.748603820800781e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.1920928955078125e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 6.556510925292969e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 3.337860107421875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.781132419008926e-05,
+      "pass": true
+     }
+    },
+    {
+     "0": {
+      "timing_ms": {
+       "p50": 25.9644615,
+       "p95": 27.02403115,
+       "p99": 28.054870089999998,
+       "max": 29.162663
+      },
+      "over_20ms": 400,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.1920928955078125e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 2.86102294921875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.0981135020076506e-05,
+      "pass": true
+     },
+     "1": {
+      "timing_ms": {
+       "p50": 25.946347000000003,
+       "p95": 27.1156094,
+       "p99": 27.50122336,
+       "max": 27.765395
+      },
+      "over_20ms": 400,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 7.748603820800781e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.1920928955078125e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 6.556510925292969e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 3.337860107421875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.781132419008926e-05,
+      "pass": true
+     }
+    },
+    {
+     "0": {
+      "timing_ms": {
+       "p50": 25.82092,
+       "p95": 25.90335465,
+       "p99": 25.952271730000003,
+       "max": 26.146524
+      },
+      "over_20ms": 400,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.1920928955078125e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 2.86102294921875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.0981135020076506e-05,
+      "pass": true
+     },
+     "1": {
+      "timing_ms": {
+       "p50": 25.826726,
+       "p95": 25.9512528,
+       "p99": 26.283608779999998,
+       "max": 27.096999
+      },
+      "over_20ms": 400,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 7.748603820800781e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.1920928955078125e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 6.556510925292969e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 3.337860107421875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.781132419008926e-05,
+      "pass": true
+     }
+    }
+   ]
+  },
+  "fp32": {
+   "runtime_sha256": "766234ae55aa8290ac420c7577e8aadeb26cff239ecb814a0a370b52f6069c10",
+   "plan_sha256": "fad166d67cd6cd9293db57abc990a87c1d2b2f1c23ce52854caaf6cb2c1413d9",
+   "rounds": 4,
+   "all_pass": true,
+   "timing_ms": {
+    "n": 3200,
+    "p50": 3.1060600000000003,
+    "p95": 4.51120935,
+    "p99": 5.35664919,
+    "max": 6.664599,
+    "over_20ms": 0
+   },
+   "delays": {
+    "0": {
+     "timing_ms": {
+      "n": 1600,
+      "p50": 3.5880625,
+      "p95": 5.3318482000000005,
+      "p99": 5.36882424,
+      "max": 6.664599,
+      "over_20ms": 0
+     },
+     "fields": {
+      "coarse": {
+       "over": 0,
+       "max_abs": 0.0,
+       "first_round_frame": null
+      },
+      "feet_body": {
+       "over": 0,
+       "max_abs": 1.6391277313232422e-07,
+       "first_round_frame": null
+      },
+      "height": {
+       "over": 0,
+       "max_abs": 8.344650268554688e-07,
+       "first_round_frame": null
+      },
+      "support_probability": {
+       "over": 0,
+       "max_abs": 1.7881393432617188e-06,
+       "first_round_frame": null
+      },
+      "actor_observation": {
+       "over": 0,
+       "max_abs": 7.152557373046875e-07,
+       "first_round_frame": null
+      },
+      "action": {
+       "over": 0,
+       "max_abs": 2.86102294921875e-06,
+       "first_round_frame": null
+      }
+     },
+     "max_virtual_target_diff_deg": 4.0981135020076506e-05,
+     "action_mae": 1.9849803908888636e-07,
+     "action_rmse": 2.952196001274878e-07,
+     "bitwise_repeat": true,
+     "round1_max_action_abs_vs_ort_cpu": 1.9073486328125e-06,
+     "round1_max_action_at_zero_based": [
+      146,
+      13
+     ]
+    },
+    "1": {
+     "timing_ms": {
+      "n": 1600,
+      "p50": 3.034655,
+      "p95": 3.26088685,
+      "p99": 3.3377399899999998,
+      "max": 3.642703,
+      "over_20ms": 0
+     },
+     "fields": {
+      "coarse": {
+       "over": 0,
+       "max_abs": 0.0,
+       "first_round_frame": null
+      },
+      "feet_body": {
+       "over": 0,
+       "max_abs": 1.6391277313232422e-07,
+       "first_round_frame": null
+      },
+      "height": {
+       "over": 0,
+       "max_abs": 7.152557373046875e-07,
+       "first_round_frame": null
+      },
+      "support_probability": {
+       "over": 0,
+       "max_abs": 1.430511474609375e-06,
+       "first_round_frame": null
+      },
+      "actor_observation": {
+       "over": 0,
+       "max_abs": 7.152557373046875e-07,
+       "first_round_frame": null
+      },
+      "action": {
+       "over": 0,
+       "max_abs": 3.337860107421875e-06,
+       "first_round_frame": null
+      }
+     },
+     "max_virtual_target_diff_deg": 4.781132419008926e-05,
+     "action_mae": 2.016882002674814e-07,
+     "action_rmse": 3.050083827663882e-07,
+     "bitwise_repeat": true,
+     "round1_max_action_abs_vs_ort_cpu": 1.9073486328125e-06,
+     "round1_max_action_at_zero_based": [
+      197,
+      14
+     ]
+    }
+   },
+   "per_round": [
+    {
+     "0": {
+      "timing_ms": {
+       "p50": 3.9821799999999996,
+       "p95": 5.3667404,
+       "p99": 5.40247675,
+       "max": 6.664599
+      },
+      "over_20ms": 0,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.7881393432617188e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 2.86102294921875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.0981135020076506e-05,
+      "pass": true
+     },
+     "1": {
+      "timing_ms": {
+       "p50": 3.050376,
+       "p95": 3.3124094,
+       "p99": 3.3997736,
+       "max": 3.642703
+      },
+      "over_20ms": 0,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.430511474609375e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 3.337860107421875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.781132419008926e-05,
+      "pass": true
+     }
+    },
+    {
+     "0": {
+      "timing_ms": {
+       "p50": 3.642207,
+       "p95": 4.52182605,
+       "p99": 4.60145296,
+       "max": 4.713597
+      },
+      "over_20ms": 0,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.7881393432617188e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 2.86102294921875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.0981135020076506e-05,
+      "pass": true
+     },
+     "1": {
+      "timing_ms": {
+       "p50": 3.026519,
+       "p95": 3.1042031999999997,
+       "p99": 3.3379940799999996,
+       "max": 3.40238
+      },
+      "over_20ms": 0,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.430511474609375e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 3.337860107421875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.781132419008926e-05,
+      "pass": true
+     }
+    },
+    {
+     "0": {
+      "timing_ms": {
+       "p50": 3.2582505,
+       "p95": 3.9448584,
+       "p99": 3.95595564,
+       "max": 3.963124
+      },
+      "over_20ms": 0,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.7881393432617188e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 2.86102294921875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.0981135020076506e-05,
+      "pass": true
+     },
+     "1": {
+      "timing_ms": {
+       "p50": 3.023607,
+       "p95": 3.093968,
+       "p99": 3.1384505999999996,
+       "max": 3.415212
+      },
+      "over_20ms": 0,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.430511474609375e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 3.337860107421875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.781132419008926e-05,
+      "pass": true
+     }
+    },
+    {
+     "0": {
+      "timing_ms": {
+       "p50": 3.345844,
+       "p95": 4.0093479499999995,
+       "p99": 4.19387707,
+       "max": 4.366202
+      },
+      "over_20ms": 0,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 8.344650268554688e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.7881393432617188e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 2.86102294921875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.0981135020076506e-05,
+      "pass": true
+     },
+     "1": {
+      "timing_ms": {
+       "p50": 3.039983,
+       "p95": 3.1062496,
+       "p99": 3.15065761,
+       "max": 3.271123
+      },
+      "over_20ms": 0,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "support_probability": {
+        "max_abs": 1.430511474609375e-06,
+        "over": 0,
+        "first": null
+       },
+       "actor_observation": {
+        "max_abs": 7.152557373046875e-07,
+        "over": 0,
+        "first": null
+       },
+       "action": {
+        "max_abs": 3.337860107421875e-06,
+        "over": 0,
+        "first": null
+       }
+      },
+      "max_virtual_target_diff_deg": 4.781132419008926e-05,
+      "pass": true
+     }
+    }
+   ],
+   "trt_build_bytes": {
+    "Device Persistent": 3072,
+    "Scratch": 996864,
+    "Activation": 4341248,
+    "Weights": 1594120
+   }
+  },
+  "fp16": {
+   "runtime_sha256": "42c5e22b0465be89258ca6692738ffac39a18c951ab760cd5755738722c2741a",
+   "plan_sha256": "2bed2b8867e2ff9ac9db862e421cfe3a5f200a71b049597ae6e2533c5a6771ee",
+   "rounds": 1,
+   "all_pass": false,
+   "timing_ms": {
+    "n": 800,
+    "p50": 3.122845,
+    "p95": 4.6443678,
+    "p99": 4.73272819,
+    "max": 4.811142,
+    "over_20ms": 0
+   },
+   "delays": {
+    "0": {
+     "timing_ms": {
+      "n": 400,
+      "p50": 3.719142,
+      "p95": 4.67993745,
+      "p99": 4.75702804,
+      "max": 4.811142,
+      "over_20ms": 0
+     },
+     "fields": {
+      "coarse": {
+       "over": 0,
+       "max_abs": 0.0,
+       "first_round_frame": null
+      },
+      "feet_body": {
+       "over": 0,
+       "max_abs": 1.6391277313232422e-07,
+       "first_round_frame": null
+      },
+      "height": {
+       "over": 400,
+       "max_abs": 0.0024373531341552734,
+       "first_round_frame": [
+        1,
+        0
+       ]
+      },
+      "support_probability": {
+       "over": 400,
+       "max_abs": 0.00645899772644043,
+       "first_round_frame": [
+        1,
+        0
+       ]
+      },
+      "actor_observation": {
+       "over": 400,
+       "max_abs": 0.001999378204345703,
+       "first_round_frame": [
+        1,
+        0
+       ]
+      },
+      "action": {
+       "over": 398,
+       "max_abs": 0.00235748291015625,
+       "first_round_frame": [
+        1,
+        0
+       ]
+      }
+     },
+     "max_virtual_target_diff_deg": 0.03376845525654304,
+     "action_mae": 0.00013383349690762958,
+     "action_rmse": 0.00020844668380780052,
+     "bitwise_repeat": null,
+     "round1_max_action_abs_vs_ort_cpu": 0.00235748291015625,
+     "round1_max_action_at_zero_based": [
+      116,
+      13
+     ]
+    },
+    "1": {
+     "timing_ms": {
+      "n": 400,
+      "p50": 2.6707419999999997,
+      "p95": 3.1275298,
+      "p99": 3.15980376,
+      "max": 3.176846,
+      "over_20ms": 0
+     },
+     "fields": {
+      "coarse": {
+       "over": 0,
+       "max_abs": 0.0,
+       "first_round_frame": null
+      },
+      "feet_body": {
+       "over": 0,
+       "max_abs": 1.6391277313232422e-07,
+       "first_round_frame": null
+      },
+      "height": {
+       "over": 400,
+       "max_abs": 0.0024373531341552734,
+       "first_round_frame": [
+        1,
+        0
+       ]
+      },
+      "support_probability": {
+       "over": 400,
+       "max_abs": 0.00573420524597168,
+       "first_round_frame": [
+        1,
+        0
+       ]
+      },
+      "actor_observation": {
+       "over": 400,
+       "max_abs": 0.001999378204345703,
+       "first_round_frame": [
+        1,
+        0
+       ]
+      },
+      "action": {
+       "over": 396,
+       "max_abs": 0.004220485687255859,
+       "first_round_frame": [
+        1,
+        0
+       ]
+      }
+     },
+     "max_virtual_target_diff_deg": 0.06045400434378286,
+     "action_mae": 0.00013503677189623101,
+     "action_rmse": 0.00021465467687840472,
+     "bitwise_repeat": null,
+     "round1_max_action_abs_vs_ort_cpu": 0.004219532012939453,
+     "round1_max_action_at_zero_based": [
+      170,
+      10
+     ]
+    }
+   },
+   "per_round": [
+    {
+     "0": {
+      "timing_ms": {
+       "p50": 3.719142,
+       "p95": 4.67993745,
+       "p99": 4.75702804,
+       "max": 4.811142
+      },
+      "over_20ms": 0,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 0.0024373531341552734,
+        "over": 400,
+        "first": 0
+       },
+       "support_probability": {
+        "max_abs": 0.00645899772644043,
+        "over": 400,
+        "first": 0
+       },
+       "actor_observation": {
+        "max_abs": 0.001999378204345703,
+        "over": 400,
+        "first": 0
+       },
+       "action": {
+        "max_abs": 0.00235748291015625,
+        "over": 398,
+        "first": 0
+       }
+      },
+      "max_virtual_target_diff_deg": 0.03376845525654304,
+      "pass": false
+     },
+     "1": {
+      "timing_ms": {
+       "p50": 2.6707419999999997,
+       "p95": 3.1275298,
+       "p99": 3.15980376,
+       "max": 3.176846
+      },
+      "over_20ms": 0,
+      "fields": {
+       "coarse": {
+        "max_abs": 0.0,
+        "over": 0,
+        "first": null
+       },
+       "feet_body": {
+        "max_abs": 1.6391277313232422e-07,
+        "over": 0,
+        "first": null
+       },
+       "height": {
+        "max_abs": 0.0024373531341552734,
+        "over": 400,
+        "first": 0
+       },
+       "support_probability": {
+        "max_abs": 0.00573420524597168,
+        "over": 400,
+        "first": 0
+       },
+       "actor_observation": {
+        "max_abs": 0.001999378204345703,
+        "over": 400,
+        "first": 0
+       },
+       "action": {
+        "max_abs": 0.004220485687255859,
+        "over": 396,
+        "first": 0
+       }
+      },
+      "max_virtual_target_diff_deg": 0.06045400434378286,
+      "pass": false
+     }
+    }
+   ],
+   "trt_build_bytes": {
+    "Device Persistent": 0,
+    "Scratch": 993280,
+    "Activation": 2673664,
+    "Weights": 589536
+   }
+  }
+ },
+ "tool_commit": "254e3ef1c92d434969c85823b50c7446c3ad90e4",
+ "training_commit": "926dc68f00c68d353240802372780a675c40db22",
+ "distribution_commit": "70a574fbc0fa1e405006753c8d5482bb20168e1c",
+ "startup_warmup_per_delay": 40,
+ "per_module_ms": null,
+ "runtime_gpu_memory": null,
+ "sensor_to_actuator_ms": null
+}
