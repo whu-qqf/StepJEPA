@@ -14,7 +14,7 @@ PROFILE = np.repeat([0., .18, .35, .18, 0., .25], [100,300,300,300,200,300])
 if os.environ.get('MULTISPEED') == '1':
     CASES = [('multispeed', 0.)]
 # x,y,yaw,vx,vy,cmd_x,cmd_y,cmd_w,left_pitch_out,right_pitch_out,peak_dq,peak_dq_fraction
-FIELDS = 'x y yaw vx vy cmd_x cmd_y cmd_w left_pitch_out right_pitch_out peak_dq peak_dq_fraction'.split()
+FIELDS = 'x y yaw vx vy cmd_x cmd_y cmd_w left_pitch_out right_pitch_out peak_dq peak_dq_fraction any_joint_out'.split()
 
 
 def save_csv(path, rows):
@@ -27,7 +27,7 @@ def save_csv(path, rows):
 def metrics(frames, sim, mode, speed, trial, reason):
     n = len(frames)
     assert np.isfinite(frames).all()
-    x,y,yaw,vx,vy,cx,cy,cw,left,right,dq,frac = frames.T
+    x,y,yaw,vx,vy,cx,cy,cw,left,right,dq,frac,any_out = frames.T
     if mode != 'goal':
         assert not cy.any() and not cw.any()
         expected = np.full(n, speed)
@@ -85,6 +85,7 @@ def metrics(frames, sim, mode, speed, trial, reason):
                 walking_trials=len(stops), self_stops=sum(stops), self_stop_rate=mean(stops),
                 stop_speed_1s=residual(650), stop_speed_2s=residual(700),
                 left_ankle_limit_fraction=mean(left),right_ankle_limit_fraction=mean(right),
+                any_joint_limit_fraction=mean(any_out),
                 peak_joint_speed=float(max(dq)),sim_speed_limit_frames=int((frac>=1.).sum()),
                 hardware_speed_guard='unavailable', max_abs_command_wz=float(np.abs(cw).max()),
                 moving_mae=mean(abs(vx[mask]-cx[mask])),

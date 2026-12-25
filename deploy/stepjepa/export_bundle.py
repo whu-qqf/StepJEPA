@@ -61,6 +61,22 @@ class Actor(nn.Module):
 
 
 @torch.no_grad()
+def verify_foothold(path, base):
+    from fpm.student_symmetry import EquivariantFoothold, mirror_fpm_state, mirror_feet
+    script = torch.jit.load(str(path), map_location="cpu").eval()
+    eq = EquivariantFoothold(base).eval()
+    g = torch.Generator().manual_seed(611)
+    x = torch.randn(64, 70, generator=g)
+    torch.testing.assert_close(script(x), eq(x), atol=1e-5, rtol=0)
+    torch.testing.assert_close(script(mirror_fpm_state(x)), mirror_feet(script(x)), atol=1e-6, rtol=0)
+    q = torch.zeros(1, 70); q[:, 0] = .2; q[:, 9] = .2
+    y = script(q).reshape(2, 2)
+    if abs(float(y[0, 0] - y[1, 0])) >= 1e-6 or abs(float(y[:, 1].sum())) >= 1e-6:
+        raise ValueError("Equivariant foothold Q0 probe failed")
+    return {"max_python_error": float((script(x)-eq(x)).abs().max()), "max_mirror_error": float((script(mirror_fpm_state(x))-mirror_feet(script(x))).abs().max())}
+
+
+@torch.no_grad()
 def verify_actor(path, actor, student):
     from fpm.guidewalk_policy import GuideWalkActorCritic
     from fpm.student_symmetry import mirror_actions, mirror_student_observation
@@ -156,7 +172,13 @@ def main():
 
     fpm_path = args.output / "foothold_predictor.ts"
     fpm = torch.jit.load(str(args.foothold_model), map_location="cpu").eval()
-    torch.jit.save(fpm, str(fpm_path))
+    fpm_checks = None
+    if bool(student.get("equivariant_fpm", False)):
+        from fpm.student_symmetry import EquivariantFoothold
+        fpm = EquivariantFoothold(fpm).eval()
+    torch.jit.save(torch.jit.freeze(torch.jit.trace(fpm, torch.zeros(1, 70)).eval()), str(fpm_path))
+    if bool(student.get("equivariant_fpm", False)):
+        fpm_checks = verify_foothold(fpm_path, torch.jit.load(str(args.foothold_model), map_location="cpu").eval())
 
     original_student = args.output / f"student_stage{stage}_{iteration}.pt"
     original_reconstructor = args.output / "bev_sru_checkpoint.pt"
@@ -175,6 +197,8 @@ def main():
         "actor_encoding": actor.encoding,
         "equivariant_actor": equivariant,
         "actor_verification": checks,
+        "equivariant_fpm": bool(student.get("equivariant_fpm", False)),
+        "foothold_verification": fpm_checks,
         "actor_torchscript_input": "raw",
         "action_dim": 29,
         "critic_observation_dim": 894,

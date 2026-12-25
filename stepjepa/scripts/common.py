@@ -15,7 +15,7 @@ def make_env_and_policy(
     task: str, env_cfg, agent_cfg, checkpoint: str, device: str | None = None, *,
     render_mode=None, bev_checkpoint=None, closed_loop_mode=None,
     actor_state_noise=False, wys_observation_noise=False, wys_actor_encoding=False,
-    action_delay_steps=0, camera_jitter=False,
+    action_delay_steps=0, camera_jitter=False, equivariant_fpm=False,
 ):
     run_dir = os.path.dirname(os.path.abspath(checkpoint))
     env_cfg.log_dir = run_dir
@@ -43,7 +43,7 @@ def make_env_and_policy(
             actor_state_noise=actor_state_noise, wys_observation_noise=wys_observation_noise,
             wys_actor_encoding=wys_actor_encoding,
             action_delay_steps=action_delay_steps,
-            camera_jitter=camera_jitter,
+            camera_jitter=camera_jitter, equivariant_fpm=equivariant_fpm,
         )
     env = wrapper(gym.make(task, cfg=env_cfg, render_mode=render_mode), clip_actions=agent_cfg.clip_actions, **options)
     train_cfg = agent_cfg.to_dict()

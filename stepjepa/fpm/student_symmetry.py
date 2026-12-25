@@ -152,3 +152,33 @@ class ActorMirror(torch.nn.Module):
 
     def actions(self, x):
         return x.index_select(-1, self.joint_perm) * self.joint_sign
+
+
+def mirror_fpm_state(state: torch.Tensor) -> torch.Tensor:
+    if state.ndim != 2 or state.shape[-1] != 70:
+        raise ValueError(f"Expected [batch, 70] FPM state, got {tuple(state.shape)}")
+    out = state.clone()
+    out[:, 0:3] = _signed(state[:, 0:3], _VECTOR_SIGNS["linear"])
+    out[:, 3:6] = _signed(state[:, 3:6], _VECTOR_SIGNS["angular"])
+    out[:, 6:9] = _signed(state[:, 6:9], _VECTOR_SIGNS["gravity"])
+    out[:, 9:12] = _signed(state[:, 9:12], _VECTOR_SIGNS["command"])
+    out[:, 12:41] = mirror_joints(state[:, 12:41])
+    out[:, 41:70] = mirror_joints(state[:, 41:70])
+    return out
+
+
+def mirror_feet(feet: torch.Tensor) -> torch.Tensor:
+    if feet.ndim != 2 or feet.shape[-1] != 4:
+        raise ValueError(f"Expected [batch, 4] footholds, got {tuple(feet.shape)}")
+    out = feet.reshape(-1, 2, 2)[:, [1, 0]].clone()
+    out[:, :, 1] *= -1
+    return out.reshape(-1, 4)
+
+
+class EquivariantFoothold(torch.nn.Module):
+    def __init__(self, base_fpm: torch.nn.Module):
+        super().__init__()
+        self.base_fpm = base_fpm
+
+    def forward(self, state: torch.Tensor) -> torch.Tensor:
+        return .5 * (self.base_fpm(state) + mirror_feet(self.base_fpm(mirror_fpm_state(state))))

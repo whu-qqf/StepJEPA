@@ -46,6 +46,8 @@ parser.add_argument("--phase", choices=("distill", "ppo", "resume", "warm_start"
 parser.add_argument("--stage1-batch-size", type=int, default=512)
 parser.add_argument("--stage2-bc-weight", type=float, default=2.0)
 parser.add_argument("--equivariant-actor", action="store_true")
+parser.add_argument("--equivariant-fpm", action="store_true")
+parser.add_argument("--joint-limit-rewards", action="store_true")
 parser.add_argument("--stage2-flat-bc-weight", type=float, default=.5)
 parser.add_argument("--stage2-sym-loss-weight", type=float, default=1.)
 parser.add_argument("--straight-hold-mode", choices=("window_2s", "full_segment"), default="window_2s")
@@ -414,6 +416,8 @@ def main():
         "task": TASK,
         "actor_encoding": ACTOR_ENCODING,
         "equivariant_actor": bool(args.equivariant_actor),
+        "equivariant_fpm": bool(args.equivariant_fpm),
+        "joint_limit_rewards": bool(args.joint_limit_rewards),
         "mode": args.mode,
         "teacher": str(args.teacher.resolve()),
         "teacher_frozen": True,
@@ -510,6 +514,12 @@ def main():
                                     push_velocity_range=cfg.events.push_robot.params["velocity_range"],
                                     probe_interval=50, stand_still_weight=cfg.rewards.stand_still.weight,
                                     stand_still_std=cfg.rewards.stand_still.params["std"])
+    if args.joint_limit_rewards:
+        from isaaclab.managers import RewardTermCfg
+        from fpm.mdp import rewards as reward_fns
+        cfg.rewards.dof_pos_limits = RewardTermCfg(func=reward_fns.dof_pos_limits, weight=-2.0)
+        cfg.rewards.action_target_pos_limits = RewardTermCfg(func=reward_fns.action_target_pos_limits, weight=-5.0)
+        config["joint_limit_rewards"] = {"enabled": True, "dof_pos_limits": -2.0, "action_target_pos_limits": -5.0}
     if not config_path.exists():
         config_path.write_text(json.dumps(config, indent=2) + "\n")
 
@@ -521,6 +531,7 @@ def main():
         wys_observation_noise=args.wys_observation_noise,
         action_delay_steps=args.action_delay_steps,
         camera_jitter=args.camera_jitter,
+        equivariant_fpm=args.equivariant_fpm,
     )
     try:
         diag = None
@@ -554,7 +565,8 @@ def main():
             expected_stage = 2 if args.phase in ("resume", "warm_start") else 1
             saved_stage = saved.get("stage")
             stage_ok = saved_stage == expected_stage or (args.phase == "warm_start" and saved_stage is None)
-            if (saved["mode"] != args.mode or saved["critic_dim"] != obs["critic"].shape[-1]
+            if (saved.get("equivariant_actor", False) != args.equivariant_actor or saved.get("equivariant_fpm", False) != args.equivariant_fpm or saved.get("joint_limit_rewards", False) != args.joint_limit_rewards
+                    or saved["mode"] != args.mode or saved["critic_dim"] != obs["critic"].shape[-1]
                     or saved.get("actor_encoding", "raw") != ACTOR_ENCODING or not stage_ok):
                 raise ValueError(f"Incompatible Stage {expected_stage} checkpoint: {input_checkpoint}")
             if args.phase == "resume" and saved["iteration"] != start_iteration:
@@ -778,6 +790,8 @@ def save_checkpoint(policy, obs, *, stage, iteration, name):
     path = args.output / name
     temporary = path.with_suffix(".tmp")
     torch.save({"model": policy.state_dict(), "equivariant_actor": bool(args.equivariant_actor),
+                 "equivariant_fpm": bool(args.equivariant_fpm),
+                 "joint_limit_rewards": bool(args.joint_limit_rewards),
                  "actor_encoding": ACTOR_ENCODING, "stage": stage, "iteration": iteration,
                 "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, temporary)
     temporary.replace(path)

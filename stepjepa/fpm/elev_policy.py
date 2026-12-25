@@ -14,7 +14,7 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
     def __init__(
         self, env, *, bev_checkpoint=None, closed_loop_mode=None,
         actor_state_noise=False, wys_observation_noise=False, wys_actor_encoding=False,
-        action_delay_steps=0, camera_jitter=False, **kwargs,
+        action_delay_steps=0, camera_jitter=False, equivariant_fpm=False, **kwargs,
     ):
         if closed_loop_mode not in ("elev_support", "elev_only", "depth8_only"):
             raise ValueError("A supported closed-loop student mode is required")
@@ -24,6 +24,7 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
             raise ValueError("Camera extrinsic jitter is disabled until calibrated ranges are specified")
         self.cached = None
         self.closed_loop_mode = closed_loop_mode
+        self.equivariant_fpm = bool(equivariant_fpm)
         self.actor_state_noise = bool(actor_state_noise)
         self.wys_observation_noise = bool(wys_observation_noise)
         self.wys_actor_encoding = bool(wys_actor_encoding or wys_observation_noise)
@@ -52,6 +53,10 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
         self.alignment_debug = None
         self.closed_loop_strip = torch.zeros((self.num_envs, 18, 32), device=self.device, dtype=torch.bool)
         self.closed_loop_strip_enabled = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
+        self._prev_fpm_state = None
+        self._fpm_age = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
+        self._eq_fpm = None
+        self._fpm_verified = False
         self.action_delay = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
         self.requested_action = torch.zeros((self.num_envs, self.num_actions), device=self.device)
         if closed_loop_mode != "depth8_only" and bev_checkpoint is None:
@@ -221,6 +226,24 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
 
         scan_features = obs["policy"][:, self.closed_loop_scan].reshape(-1, 2, 51)
         feet_body = scan_features[..., :2]
+        if self.equivariant_fpm:
+            if self._eq_fpm is None:
+                from fpm.mdp.observations import current_foot_model
+                from fpm.student_symmetry import EquivariantFoothold
+                self._eq_fpm = EquivariantFoothold(current_foot_model())
+            current = env.observation_manager._obs_buffer["system_state"]
+            fpm_input = current if self._prev_fpm_state is None else torch.where(
+                reset[:, None], current, self._prev_fpm_state)
+            self._prev_fpm_state = current.clone()
+            feet_body = self._eq_fpm(fpm_input).reshape(-1, 2, 2)
+            if not self._fpm_verified:
+                valid_fpm = (self._fpm_age >= 1) & ~reset
+                self._fpm_age.add_(1).masked_fill_(reset, 0)
+                if valid_fpm.any():
+                    expected = self._eq_fpm.base_fpm(fpm_input).reshape(-1, 2, 2)
+                    torch.testing.assert_close(expected[valid_fpm], scan_features[valid_fpm, ..., :2], rtol=0, atol=1e-5)
+                    self._fpm_verified = True
+                    print("[FPM PARITY] passed", flush=True)
         feet_xyz = torch.cat((feet_body, torch.zeros_like(feet_body[..., :1])), dim=-1)
         world = robot.root_pos_w[:, None] + quat_apply(
             robot.root_quat_w[:, None].expand(-1, 2, -1), feet_xyz
@@ -333,6 +356,8 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
             self.closed_loop_geometry.clear()
             self.closed_loop_coarse.clear()
             self.closed_loop_steps = 0
+            self._prev_fpm_state = None
+            self._fpm_age.zero_()
             obs = self.observe(obs, torch.ones_like(self.age, dtype=torch.bool))
         return obs, extras
 

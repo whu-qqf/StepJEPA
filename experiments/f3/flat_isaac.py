@@ -69,9 +69,11 @@ try:
         resampling_time_range=(1e9,1e9),ranges=UniformVelocityCommandCfg.Ranges(
             lin_vel_x=(0.,.30),lin_vel_y=(0.,0.),ang_vel_z=(-1.,1.)),
         rel_standing_envs=0.,rel_heading_envs=0.,heading_command=False,debug_vis=False)
+    checkpoint_meta = torch.load(CKPT, map_location='cpu', weights_only=True)
     env,_,_=make_env_and_policy(task,cfg,agent,str(D/'source/stepjepa/weights/wys_teacher/model_30000.pt'),
         args.device,bev_checkpoint=str(D/'source/deploy/stepjepa/weights/bev_sru_checkpoint.pt'),
-        closed_loop_mode='elev_support',wys_actor_encoding=True)
+        closed_loop_mode='elev_support',wys_actor_encoding=True,
+        equivariant_fpm=bool(checkpoint_meta.get('equivariant_fpm', False)))
     env.evaluation_occlusion=0
     env.cached=None
     obs,_=env.reset()
@@ -79,7 +81,7 @@ try:
     u=env.unwrapped
     assert abs(u.step_dt-.02)<1e-6
     student=load_guidewalk_student('elev_support',CKPT,obs,env.num_actions,env.device)
-    assert student.equivariant_actor
+    assert student.equivariant_actor == bool(checkpoint_meta.get('equivariant_actor', False))
     robot=u.scene['robot']
     ankles=[robot.joint_names.index(s+'_ankle_pitch_joint') for s in ('left','right')]
     r=robot.data
@@ -92,12 +94,13 @@ try:
             cmd=obs['student'][:,96:99]
             xy=r.root_pos_w[:,:2]-u.scene.env_origins[:,:2]
             reached=term.goal & (torch.hypot(4-xy[:,0],xy[:,1])<=.4)
-            q=r.default_joint_pos[:,ankles]+.25*action[:,ankles]
-            lo,hi=r.joint_pos_limits[:,ankles].unbind(-1)
+            q=r.default_joint_pos+.25*action
+            lo,hi=r.joint_pos_limits.unbind(-1)
+            outside=(q<lo)|(q>hi)
             dq=r.joint_vel.abs()
             frame=torch.cat((xy,r.heading_w[:,None],r.root_lin_vel_b[:,:2],cmd,
-                             (q<lo)|(q>hi),dq.amax(1,keepdim=True),
-                             (dq/r.joint_vel_limits).amax(1,keepdim=True)),1)
+                             outside[:,ankles],dq.amax(1,keepdim=True),
+                             (dq/r.joint_vel_limits).amax(1,keepdim=True),outside.any(1,keepdim=True)),1)
             obs,_,done,_=env.step(action)
             status=torch.where(reached,1,torch.where(u.termination_manager.get_term('nan_state'),2,
                                torch.where(done.reshape(-1).bool(),3,0)))

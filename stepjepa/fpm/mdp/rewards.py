@@ -65,3 +65,19 @@ def upright_posture(
     lowest_foot_z = asset.data.body_pos_w[:, asset_cfg.body_ids, 2].min(dim=1).values
     deficit = (target_height - (asset.data.root_pos_w[:, 2] - lowest_foot_z)).clamp(min=0.0)
     return torch.exp(-torch.square(deficit) / std**2)
+
+def dof_pos_limits(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+    asset = env.scene[asset_cfg.name]
+    limits = asset.data.soft_joint_pos_limits
+    q = asset.data.joint_pos
+    out = (limits[..., 0] - q).clamp_min(0.0) + (q - limits[..., 1]).clamp_min(0.0)
+    return torch.sum(out, dim=1)
+
+
+def action_target_pos_limits(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+    asset = env.scene[asset_cfg.name]
+    scale = float(env.cfg.actions.joint_pos.scale)
+    q_raw = asset.data.default_joint_pos + scale * env.action_manager.action
+    limits = asset.data.soft_joint_pos_limits
+    out = (limits[..., 0] - q_raw).clamp_min(0.0) + (q_raw - limits[..., 1]).clamp_min(0.0)
+    return torch.sum(torch.square(out), dim=1)

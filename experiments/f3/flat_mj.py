@@ -76,7 +76,7 @@ def run(mode, speed, camera_type=FlatCamera):
                              state_t=d.time,depth_t=d.time,command_t=d.time)
             peak=advance(out['target_raw_sdk'])
             frames.append([x,y,yaw,*state.linear[:2],*command,*out['outside_sdk'][ankles],
-                           peak.max(),(peak/LIMITS).max()])
+                           peak.max(),(peak/LIMITS).max(),out['outside_sdk'].any()])
         control.close()
     except ControlFault as exc:
         reason=str(exc)
@@ -90,8 +90,6 @@ def run(mode, speed, camera_type=FlatCamera):
 if __name__=='__main__':
     torch.set_num_threads(1)
     g1.BUNDLE=Path(os.environ.get('SIM_BUNDLE',str(Path(__file__).resolve().parent/'sim_bundle')))
-    if os.environ.get("MULTISPEED") != "1":
-        CASES[:] = [(m,v) for m,v in CASES if m != "goal"]
     rows=[]
     for mode,speed in CASES:
         rows.append(run(mode,speed))
