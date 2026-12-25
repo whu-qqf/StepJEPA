@@ -88,6 +88,7 @@ class SubstepDiagnostics:
             "substep_requested_applied_l2_mean", "substep_requested_applied_max"),
             features.mean((0, 1)).tolist())))
         delay["requested_applied_max"] = float(features[..., 5].max())
+        delay["substep_requested_applied_max"] = float(features[..., 9].max())
         for key in ("delay_histogram", "main_delay_histogram", "application_delay_histogram"):
             delay[key] = d[key].cpu().tolist()
         delay["reset_queue_errors"] = int(d["reset_queue_errors"].sum().item())
