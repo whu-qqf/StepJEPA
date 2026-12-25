@@ -1,7 +1,23 @@
 """Low-frequency JSONL diagnostics for the optional delay action term."""
 import json
+import math
 from pathlib import Path
 import torch
+
+
+def clean_nonfinite(value, paths=None, path=""):
+    """Make diagnostic rows strict-JSON-safe while retaining an anomaly count."""
+    if paths is None:
+        paths = []
+    if isinstance(value, dict):
+        return {key: clean_nonfinite(item, paths, f"{path}.{key}" if path else str(key))
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean_nonfinite(item, paths, path) for item in value]
+    if isinstance(value, (float, int)) and not isinstance(value, bool) and not math.isfinite(float(value)):
+        paths.append(path)
+        return None
+    return value
 
 
 class SubstepDiagnostics:
@@ -45,7 +61,8 @@ class SubstepDiagnostics:
         second = first - d["previous_requested_action"] + d["previous_previous_requested_action"]
         features = torch.stack((d["requested_delay_steps"] * 5, d["effective_delay_steps"] * 5,
             d["actual_action_age_ms"], d["pending_action_count"], delta.square().mean(-1).sqrt(),
-            delta.abs().amax(-1), first.square().mean(-1), second.square().mean(-1)), -1)
+            delta.abs().amax(-1), first.square().mean(-1), second.square().mean(-1),
+            d["substep_action_delta_l2"].mean(-1), d["substep_action_delta_max"].amax(-1)), -1)
         self.episode_over10 |= (d["speed_substeps"].abs() > 10).any((1, 2))
         done = getattr(env.termination_manager, "dones", torch.zeros(env.num_envs, device=env.device, dtype=torch.bool))
         self.completed_episodes[0] += done.sum()
@@ -67,7 +84,9 @@ class SubstepDiagnostics:
         d = self.term.get_diagnostics()
         delay = dict(base, **dict(zip(("requested_delay_ms", "effective_delay_ms", "actual_action_age_ms",
             "pending_action_count", "requested_applied_l2", "requested_applied_max",
-            "action_first_difference_mse", "action_second_difference_mse"), features.mean((0, 1)).tolist())))
+            "action_first_difference_mse", "action_second_difference_mse",
+            "substep_requested_applied_l2_mean", "substep_requested_applied_max"),
+            features.mean((0, 1)).tolist())))
         delay["requested_applied_max"] = float(features[..., 5].max())
         for key in ("delay_histogram", "main_delay_histogram", "application_delay_histogram"):
             delay[key] = d[key].cpu().tolist()
@@ -96,5 +115,8 @@ class SubstepDiagnostics:
             if len(selected):
                 stats["groups"][("flat" if i < 4 else "complex") + "_" + ("standing", "starting", "walking", "stopping")[i % 4]] = summarize(selected)
         for filename, row in (("delay_diagnostics.jsonl", delay), ("joint_speed_diagnostics.jsonl", stats)):
+            nonfinite = []
+            row = clean_nonfinite(row, nonfinite)
+            row["diagnostic_nonfinite_count"] = len(nonfinite)
             with (Path(output_dir) / filename).open("a") as stream:
                 stream.write(json.dumps(row, allow_nan=False) + "\n")

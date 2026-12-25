@@ -1,6 +1,7 @@
 import torch
 
 from fpm.substep_delay import DelayedTargetQueue, SubstepVelocityMonitor, speed_limit_penalty
+from fpm.substep_diagnostics import clean_nonfinite
 
 
 def test_all_supported_delay_sequences():
@@ -23,6 +24,24 @@ def test_queue_cross_period_latest_wins_and_partial_reset():
     queue.enqueue(torch.full((2, 1), 3.), torch.zeros(2, dtype=torch.long))
     assert torch.equal(queue.advance(), torch.full((2, 1), 3.))
     assert queue.pending_count.tolist() == [0, 0]
+
+
+def test_queue_runtime_max_substeps_syncs_histogram_and_clamps_age():
+    queue = DelayedTargetQueue(torch.zeros(1, 1), max_substeps=6)
+    queue.set_max_substeps(2)
+    assert queue.max_substeps == 2
+    assert queue.applied_delay_histogram.shape == (3,)
+    queue.enqueue(torch.ones(1, 1), torch.tensor([2]))
+    assert torch.equal(queue.advance(), torch.zeros(1, 1))
+    assert torch.equal(queue.advance(), torch.zeros(1, 1))
+    assert torch.equal(queue.advance(), torch.ones(1, 1))
+
+
+def test_diagnostics_replace_nonfinite_values_with_null_safe_json_values():
+    paths = []
+    row = clean_nonfinite({"a": float("nan"), "b": [float("inf"), 1.0]}, paths)
+    assert row == {"a": None, "b": [None, 1.0]}
+    assert len(paths) == 2
 
 
 def test_substep_monitor_captures_all_four_and_peak_streak():

@@ -42,10 +42,29 @@ class DelayedJointPositionAction(JointPositionAction):
         self._cycle_substep = 0
         self._main_hist = torch.zeros(7, device=self.device, dtype=torch.long)
         self._delay_hist = torch.zeros_like(self._main_hist)
+        self._substep_action_delta_l2 = torch.zeros(self.num_envs, 4, device=self.device)
+        self._substep_action_delta_max = torch.zeros_like(self._substep_action_delta_l2)
+
+    def _sync_max_substeps(self):
+        max_ms = float(self.cfg.action_delay_max_ms)
+        if max_ms % 5 or not 0 <= max_ms <= 30:
+            raise ValueError("Maximum delay must be 0..30 ms in multiples of 5 ms")
+        max_substeps = int(max_ms / 5)
+        if max_substeps != self._max_substeps:
+            self._max_substeps = max_substeps
+            self.queue.set_max_substeps(max_substeps)
 
     def process_actions(self, actions):
         self.monitor.begin()
         self._cycle_substep = 0
+        self._sync_max_substeps()
+        # WYS randomizes default_joint_pos after ActionManager construction.
+        # Refresh the zero-action offset so the reset-held target and action=0
+        # remain on the same episode pose.
+        if self.cfg.use_default_offset:
+            self._offset.copy_(self._asset.data.default_joint_pos[:, self._joint_ids])
+        self._substep_action_delta_l2.zero_()
+        self._substep_action_delta_max.zero_()
         self.previous_previous_requested_action.copy_(self.previous_requested_action)
         self.previous_requested_action.copy_(self.requested_action)
         self.previous_applied_action.copy_(self.applied_action)
@@ -71,15 +90,21 @@ class DelayedJointPositionAction(JointPositionAction):
             self._asset.set_joint_position_target(target, joint_ids=self._joint_ids)
             self.applied_action.copy_((target - self._offset) / self._scale)
             if self._trace_targets:
-                self._target_trace.append(target.detach().clone())
+                actual = self._asset.data.joint_pos_target[:, self._joint_ids]
+                torch.testing.assert_close(actual, target, rtol=0., atol=1e-7)
+                self._target_trace.append(actual.detach().clone())
         else:
             super().apply_actions()
             self.applied_action.copy_(self.raw_actions)
+        delta = self.requested_action - self.applied_action
+        self._substep_action_delta_l2[:, self._cycle_substep - 1] = delta.square().mean(-1).sqrt()
+        self._substep_action_delta_max[:, self._cycle_substep - 1] = delta.abs().amax(-1)
 
     def reward_substeps(self):
         return self.monitor.finish(self._asset.data.joint_vel[:, self._six_ids])
 
     def reset(self, env_ids=None):
+        self._sync_max_substeps()
         ids = slice(None) if env_ids is None else env_ids
         super().reset(ids)
         defaults = self._asset.data.default_joint_pos[ids][:, self._joint_ids]
@@ -94,6 +119,8 @@ class DelayedJointPositionAction(JointPositionAction):
             self._episode_delay[ids] = delay
             self.requested_delay_steps[ids] = delay
         self.effective_delay_steps[ids] = 0
+        if self.cfg.use_default_offset:
+            self._offset[ids].copy_(defaults)
         for value in (self.requested_action, self.previous_requested_action,
                       self.previous_previous_requested_action, self.applied_action, self.previous_applied_action):
             value[ids] = 0
@@ -110,6 +137,8 @@ class DelayedJointPositionAction(JointPositionAction):
                     previous_previous_requested_action=self.previous_previous_requested_action,
                     previous_applied_action=self.previous_applied_action,
                     speed_substeps=self.monitor.samples,
+                    substep_action_delta_l2=self._substep_action_delta_l2,
+                    substep_action_delta_max=self._substep_action_delta_max,
                     delay_histogram=self._delay_hist,
                     main_delay_histogram=self._main_hist,
                     application_delay_histogram=self.queue.applied_delay_histogram,
