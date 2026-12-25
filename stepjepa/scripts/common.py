@@ -16,10 +16,28 @@ def make_env_and_policy(
     render_mode=None, bev_checkpoint=None, closed_loop_mode=None,
     actor_state_noise=False, wys_observation_noise=False, wys_actor_encoding=False,
     action_delay_steps=0, camera_jitter=False, equivariant_fpm=False,
+    substep_action_delay=False, action_delay_profile="orin_v1", action_delay_jitter=.10,
+    action_delay_max_ms=30.0, joint_speed_penalty=False,
+    action_acc_l2_weight=0.0,
 ):
     run_dir = os.path.dirname(os.path.abspath(checkpoint))
     env_cfg.log_dir = run_dir
     env_cfg.load_run_dir = run_dir
+    instrument_substeps = substep_action_delay or joint_speed_penalty or action_acc_l2_weight != 0
+    if instrument_substeps:
+        if action_delay_steps:
+            raise ValueError("substep action delay cannot be combined with action_delay_steps")
+        from dataclasses import fields
+        from copy import deepcopy
+        from fpm.mdp import DelayedJointPositionActionCfg
+        original = env_cfg.actions.joint_pos
+        values = {field.name: deepcopy(getattr(original, field.name))
+                  for field in fields(original) if field.name != "class_type"}
+        env_cfg.actions.joint_pos = DelayedJointPositionActionCfg(
+            **values, substep_action_delay=substep_action_delay,
+            action_delay_profile=action_delay_profile, action_delay_jitter=action_delay_jitter,
+            action_delay_max_ms=action_delay_max_ms,
+        )
     if device is not None:
         env_cfg.sim.device = device
         agent_cfg.device = device
@@ -46,6 +64,10 @@ def make_env_and_policy(
             camera_jitter=camera_jitter, equivariant_fpm=equivariant_fpm,
         )
     env = wrapper(gym.make(task, cfg=env_cfg, render_mode=render_mode), clip_actions=agent_cfg.clip_actions, **options)
+    if instrument_substeps:
+        from fpm.substep_diagnostics import SubstepDiagnostics
+        env.substep_diagnostics = SubstepDiagnostics(env.unwrapped)
+        env.substep_diagnostics.attach()
     train_cfg = agent_cfg.to_dict()
     ppo_args = set(signature(PPO.__init__).parameters)
     train_cfg["algorithm"] = {

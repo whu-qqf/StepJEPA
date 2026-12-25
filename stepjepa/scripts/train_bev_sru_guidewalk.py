@@ -6,6 +6,7 @@ import math
 import subprocess
 import sys
 import traceback
+import time
 from copy import deepcopy
 from pathlib import Path
 
@@ -30,6 +31,16 @@ parser.add_argument("--task", default="FPM-G1-Train-v0",
                     choices=("FPM-G1-Train-v0", "FPM-G1-WYS-DR-v0"))
 parser.add_argument("--action-delay-steps", type=int, default=0,
                     help="Randomize execution delay uniformly from zero through this many control steps")
+parser.add_argument("--substep-action-delay", action="store_true",
+                    help="Enable GPU-vectorized 200 Hz action delay randomization")
+parser.add_argument("--action-delay-profile", choices=("orin_v1", "uniform_test"), default="orin_v1")
+parser.add_argument("--action-delay-jitter", type=float, default=.10)
+parser.add_argument("--action-delay-max-ms", type=float, default=30.0)
+parser.add_argument("--joint-speed-penalty", action="store_true",
+                    help="Enable the six-joint 200 Hz knee/ankle soft speed penalty")
+parser.add_argument("--joint-speed-penalty-weight", type=float, default=-.03)
+parser.add_argument("--action-acc-l2-weight", type=float, default=0.0,
+                    help="Optional second action-difference penalty, disabled by default")
 parser.add_argument("--camera-jitter", action="store_true",
                     help="Reserved; currently rejected until camera calibration ranges are specified")
 parser.add_argument("--straight-coverage", action="store_true")
@@ -85,6 +96,12 @@ if args.actor_state_noise and args.wys_observation_noise:
     parser.error("--actor-state-noise and --wys-observation-noise are mutually exclusive")
 if args.lowspeed_straight_rewards and not args.straight_coverage:
     parser.error("--lowspeed-straight-rewards requires --straight-coverage")
+if args.substep_action_delay and args.action_delay_steps:
+    parser.error("--substep-action-delay cannot be combined with --action-delay-steps")
+if args.action_delay_max_ms % 5 or not 0 <= args.action_delay_max_ms <= 30:
+    parser.error("--action-delay-max-ms must be in [0, 30] in multiples of 5 ms")
+if not 0 <= args.action_delay_jitter <= 1:
+    parser.error("--action-delay-jitter must be in [0, 1]")
 
 stage1_iterations = 5 if args.smoke else args.stage1_iterations
 stage2_iterations = 5 if args.smoke else args.stage2_iterations
@@ -186,7 +203,7 @@ def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, r
         # doubling examples in each minibatch.
         batch_size *= 2
     order = torch.randperm(len(student_obs), device=student_obs.device)
-    bc_values, value_values = [], []
+    bc_values, value_values, gradient_norms = [], [], []
     for indices in order.split(batch_size):
         obs = make_observations(student_obs[indices], critic_obs[indices])
         prediction = policy.mean(obs)
@@ -198,11 +215,12 @@ def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, r
             raise RuntimeError("Non-finite Stage 1 loss")
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0, error_if_nonfinite=True)
+        gradient_norms.append(torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0, error_if_nonfinite=True).detach())
         optimizer.step()
         bc_values.append(bc_loss.detach())
         value_values.append(value_loss.detach())
-    return torch.stack(bc_values).mean().item(), torch.stack(value_values).mean().item()
+    return (torch.stack(bc_values).mean().item(), torch.stack(value_values).mean().item(),
+            torch.stack(gradient_norms).mean().item())
 
 
 def weighted_bc(weights, error, mirror_error=None):
@@ -237,7 +255,7 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 )
                 mirrored_old_values[batch_ids] = policy.value(mirrored_obs).squeeze(-1)
     totals = {key: [] for key in (
-        "ppo_loss", "bc_loss", "bc_loss_orig", "bc_loss_mirror", "value_loss", "sym_loss", "approx_kl"
+        "ppo_loss", "bc_loss", "bc_loss_orig", "bc_loss_mirror", "value_loss", "sym_loss", "approx_kl", "gradient_norm"
     )}
     stop_updates = False
     actual_ppo_epochs = 0
@@ -303,7 +321,7 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 raise RuntimeError("Non-finite Stage 2 loss")
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0, error_if_nonfinite=True)
+            totals["gradient_norm"].append(torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0, error_if_nonfinite=True).detach())
             optimizer.step()
             with torch.no_grad():
                 policy.log_std.clamp_(min=math.log(STAGE2_ACTION_STD_MIN),
@@ -418,6 +436,13 @@ def main():
         "equivariant_actor": bool(args.equivariant_actor),
         "equivariant_fpm": bool(args.equivariant_fpm),
         "joint_limit_rewards": bool(args.joint_limit_rewards),
+        "substep_action_delay": bool(args.substep_action_delay),
+        "action_delay_profile": args.action_delay_profile,
+        "action_delay_jitter": args.action_delay_jitter,
+        "action_delay_max_ms": args.action_delay_max_ms,
+        "joint_speed_penalty": bool(args.joint_speed_penalty),
+        "joint_speed_penalty_weight": args.joint_speed_penalty_weight,
+        "action_acc_l2_weight": args.action_acc_l2_weight,
         "mode": args.mode,
         "teacher": str(args.teacher.resolve()),
         "teacher_frozen": True,
@@ -520,6 +545,24 @@ def main():
         cfg.rewards.dof_pos_limits = RewardTermCfg(func=reward_fns.dof_pos_limits, weight=-2.0)
         cfg.rewards.action_target_pos_limits = RewardTermCfg(func=reward_fns.action_target_pos_limits, weight=-5.0)
         config["joint_limit_rewards"] = {"enabled": True, "dof_pos_limits": -2.0, "action_target_pos_limits": -5.0}
+    if args.joint_speed_penalty:
+        from isaaclab.managers import RewardTermCfg
+        from fpm.mdp import rewards as reward_fns
+        cfg.rewards.joint_speed_limit_penalty = RewardTermCfg(
+            func=reward_fns.joint_speed_limit_penalty,
+            weight=args.joint_speed_penalty_weight,
+        )
+        config["joint_speed_penalty"] = {
+            "enabled": True, "weight": args.joint_speed_penalty_weight,
+            "soft_limits_rad_s": {"knee": 9.0, "ankle_pitch": 8.5, "ankle_roll": 8.5},
+            "aggregation": "mean of four substep sums over six joints",
+        }
+    if args.action_acc_l2_weight:
+        from isaaclab.managers import RewardTermCfg
+        from fpm.mdp import rewards as reward_fns
+        cfg.rewards.action_acc_l2 = RewardTermCfg(func=reward_fns.action_acc_l2,
+                                                  weight=args.action_acc_l2_weight)
+        config["action_acc_l2_weight"] = args.action_acc_l2_weight
     if not config_path.exists():
         config_path.write_text(json.dumps(config, indent=2) + "\n")
 
@@ -530,10 +573,63 @@ def main():
         actor_state_noise=args.actor_state_noise,
         wys_observation_noise=args.wys_observation_noise,
         action_delay_steps=args.action_delay_steps,
+        substep_action_delay=args.substep_action_delay,
+        action_delay_profile=args.action_delay_profile,
+        action_delay_jitter=args.action_delay_jitter,
+        action_delay_max_ms=args.action_delay_max_ms,
+        joint_speed_penalty=args.joint_speed_penalty,
+        action_acc_l2_weight=args.action_acc_l2_weight,
         camera_jitter=args.camera_jitter,
         equivariant_fpm=args.equivariant_fpm,
     )
     try:
+        if args.smoke and args.substep_action_delay:
+            term = env.unwrapped.action_manager.get_term("joint_pos")
+            jitter = term.cfg.action_delay_jitter
+            max_ms = term.cfg.action_delay_max_ms
+            term.cfg.action_delay_jitter = 0.0
+            try:
+                patterns = {
+                    2: [-1, -1, 0, 0],
+                    4: [-1, -1, -1, -1, 0, 0, 0, 0],
+                    5: [-1, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1, 1],
+                    6: [-1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 1, 1],
+                }
+                for delay, pattern in patterns.items():
+                    env.reset()
+                    term.cfg.action_delay_max_ms = max(delay * 5, max_ms)
+                    term._episode_delay.fill_(delay)
+                    term._target_trace.clear()
+                    initial_target = term.queue.applied_target.clone()
+                    term._trace_targets = True
+                    targets = []
+                    num_actions = len(pattern) // 4
+                    for action_index in range(num_actions):
+                        action = torch.full((env.num_envs, env.num_actions), .05 * (action_index + 1),
+                                            device=env.device)
+                        env.step(action)
+                        slot = (term.queue.write_slot - 1) % term.queue.capacity
+                        targets.append(term.queue.targets[:, slot].clone())
+                    trace = torch.stack(term._target_trace)
+                    expected = torch.stack([initial_target if index < 0 else targets[index]
+                                            for index in pattern])
+                    torch.testing.assert_close(trace, expected, rtol=0., atol=1e-7)
+                    print(f"[PHYSX SUBSTEP TARGET] {delay * 5} ms latency and reset-held default passed",
+                          flush=True)
+            finally:
+                term._trace_targets = False
+                term._target_trace.clear()
+                term.cfg.action_delay_jitter = jitter
+                term.cfg.action_delay_max_ms = max_ms
+                env.reset()
+                term._main_hist.zero_()
+                term._delay_hist.zero_()
+                term.queue.applied_delay_histogram.zero_()
+                term.queue.reset_queue_errors.zero_()
+                if getattr(env, "substep_diagnostics", None) is not None:
+                    env.substep_diagnostics.samples.clear()
+                    env.substep_diagnostics.completed_episodes.zero_()
+                    env.substep_diagnostics.episode_over10.zero_()
         diag = None
         if args.straight_coverage:
             diag = StraightDiagnostics(env.unwrapped, args.output / "straight_diagnostics.jsonl")
@@ -562,6 +658,14 @@ def main():
                                      equivariant_actor=args.equivariant_actor).to(env.device)
         if input_checkpoint is not None:
             saved = torch.load(input_checkpoint, map_location="cpu", weights_only=True)
+            if args.phase == "resume":
+                defaults = dict(substep_action_delay=False, action_delay_profile="orin_v1",
+                                action_delay_jitter=.10, action_delay_max_ms=30.,
+                                joint_speed_penalty=False, joint_speed_penalty_weight=-.03,
+                                action_acc_l2_weight=0.)
+                for key, default in defaults.items():
+                    if saved.get(key, default) != getattr(args, key):
+                        raise ValueError(f"Resume configuration mismatch for {key}")
             expected_stage = 2 if args.phase in ("resume", "warm_start") else 1
             saved_stage = saved.get("stage")
             stage_ok = saved_stage == expected_stage or (args.phase == "warm_start" and saved_stage is None)
@@ -627,6 +731,8 @@ def main():
 
         if diag:
             diag.flush(0, 0)
+        if getattr(env, "substep_diagnostics", None) is not None:
+            env.substep_diagnostics.flush(0, 0, args.output)
 
         def rollout(stage):
             nonlocal obs
@@ -699,12 +805,14 @@ def main():
         if args.phase in ("ppo", "resume", "warm_start"):
             print(
                 "[SCHEDULE] phase=%s stage1_iterations=%d stage2_total=%d "
-                "restart_after=%d actor_state_noise=%s action_delay_steps=%d camera_jitter=%s" % (
+                "restart_after=%d actor_state_noise=%s action_delay_steps=%d substep_delay=%s "
+                "camera_jitter=%s" % (
                     args.phase, iterations_stage1, stage2_iterations, ppo_boundary,
-                    args.actor_state_noise, args.action_delay_steps, args.camera_jitter,
+                    args.actor_state_noise, args.action_delay_steps, args.substep_action_delay, args.camera_jitter,
                 ), flush=True,
             )
         for iteration in range(1, iterations_stage1 + 1):
+            iteration_started = time.monotonic()
             data = rollout(stage=1)
             flat_student = data["student"].flatten(0, 1)
             flat_critic = data["critic"].flatten(0, 1)
@@ -714,14 +822,17 @@ def main():
                                                                                  data["critic"][step])).squeeze(-1).detach()
                                                   for step in range(ROLLOUT_STEPS)]),
                                      data["last_value"])
-            bc_loss, value_loss = update_stage1(policy, optimizer, flat_student, flat_critic,
+            bc_loss, value_loss, gradient_norm = update_stage1(policy, optimizer, flat_student, flat_critic,
                                                 flat_teacher, returns.flatten(),
                                                 batch_size=args.stage1_batch_size, mode=args.mode,
                                                 symmetry=args.student_symmetry_augmentation)
             row = {"stage": 1, "iteration": iteration, "bc_loss": bc_loss,
                    "value_loss": value_loss, "mean_reward": data["mean_reward"],
                    "takeover_fraction": data["takeover_fraction"],
-                   "action_std": policy.log_std.exp().mean().item()}
+                   "action_std": policy.log_std.exp().mean().item(), "gradient_norm": gradient_norm,
+                   "mean_ep_len": sum(finished_lengths) / max(len(finished_lengths), 1),
+                   "iteration_seconds": time.monotonic() - iteration_started,
+                   "cuda_peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30}
             if not all(math.isfinite(float(value)) for value in row.values()):
                 raise RuntimeError(f"Non-finite Stage 1 metrics: {row}")
             if args.smoke and not torch.isfinite(
@@ -730,6 +841,9 @@ def main():
                 raise RuntimeError("Smoke check found non-finite Stage 1 observations or teacher targets")
             log_stream.write(json.dumps(row) + "\n")
             log_stream.flush()
+            if getattr(env, "substep_diagnostics", None) is not None and (
+                    iteration == 1 or iteration % 10 == 0 or iteration == iterations_stage1):
+                env.substep_diagnostics.flush(row["stage"], iteration, args.output)
             if iteration == 1 or iteration % 10 == 0 or iteration == iterations_stage1:
                 if diag:
                     diag.flush(row["stage"], iteration)
@@ -747,6 +861,7 @@ def main():
             log_stream.flush()
             print(initial, flush=True)
         for iteration in range(start_iteration + 1, stop_iteration + 1):
+            iteration_started = time.monotonic()
             data = rollout(stage=2)
             returns, advantages = compute_gae(data["reward"], data["done"], data["values"], data["last_value"])
             flat = lambda key: data[key].flatten(0, 1)
@@ -763,13 +878,18 @@ def main():
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
             row = {"stage": 2, "iteration": iteration, **metrics,
                    "mean_reward": data["mean_reward"], "mean_ep_len": mean_len,
-                   "action_std": policy.log_std.exp().mean().item()}
+                   "action_std": policy.log_std.exp().mean().item(),
+                   "iteration_seconds": time.monotonic() - iteration_started,
+                   "cuda_peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30}
             if not all(math.isfinite(float(value)) for value in row.values()):
                 raise RuntimeError(f"Non-finite Stage 2 metrics: {row}")
             if args.smoke and not torch.isfinite(flat("student")).all():
                 raise RuntimeError("Smoke check found non-finite Stage 2 actor observations")
             log_stream.write(json.dumps(row) + "\n")
             log_stream.flush()
+            if getattr(env, "substep_diagnostics", None) is not None and (
+                    iteration == start_iteration + 1 or iteration % 10 == 0 or iteration == stop_iteration):
+                env.substep_diagnostics.flush(row["stage"], iteration, args.output)
             if iteration % 500 == 0 or iteration == stop_iteration:
                 name = "stage2_final.pt" if iteration == stage2_iterations else f"stage2_{iteration}.pt"
                 save_checkpoint(policy, obs, stage=2, iteration=iteration, name=name)
@@ -792,6 +912,13 @@ def save_checkpoint(policy, obs, *, stage, iteration, name):
     torch.save({"model": policy.state_dict(), "equivariant_actor": bool(args.equivariant_actor),
                  "equivariant_fpm": bool(args.equivariant_fpm),
                  "joint_limit_rewards": bool(args.joint_limit_rewards),
+                 "substep_action_delay": bool(args.substep_action_delay),
+                 "action_delay_profile": args.action_delay_profile,
+                 "action_delay_jitter": args.action_delay_jitter,
+                 "action_delay_max_ms": args.action_delay_max_ms,
+                 "joint_speed_penalty": bool(args.joint_speed_penalty),
+                 "joint_speed_penalty_weight": args.joint_speed_penalty_weight,
+                 "action_acc_l2_weight": args.action_acc_l2_weight,
                  "actor_encoding": ACTOR_ENCODING, "stage": stage, "iteration": iteration,
                 "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, temporary)
     temporary.replace(path)

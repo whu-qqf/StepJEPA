@@ -81,3 +81,23 @@ def action_target_pos_limits(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg =
     limits = asset.data.soft_joint_pos_limits
     out = (limits[..., 0] - q_raw).clamp_min(0.0) + (q_raw - limits[..., 1]).clamp_min(0.0)
     return torch.sum(torch.square(out), dim=1)
+
+
+def joint_speed_limit_penalty(env: ManagerBasedRLEnv, soft_limits=(9.0, 9.0, 8.5, 8.5, 8.5, 8.5)) -> torch.Tensor:
+    """Mean four-substep squared excess over the six knee/ankle soft limits."""
+    term = env.action_manager.get_term("joint_pos")
+    dq = term.reward_substeps().abs()
+    limits = dq.new_tensor(soft_limits).view(1, 1, 6)
+    # Sum over the six monitored joints for each 200 Hz substep, then average
+    # the four substeps belonging to the 50 Hz policy action.
+    excess = torch.relu(dq - limits).square()
+    return excess.reshape(-1, 4, 3, 2).sum(-1).sum(-1).mean(-1)
+
+
+def action_acc_l2(env: ManagerBasedRLEnv) -> torch.Tensor:
+    """Second difference of the raw request action, reset-safe and optional."""
+    term = env.action_manager.get_term("joint_pos")
+    previous = term.previous_requested_action
+    previous_previous = term.previous_previous_requested_action
+    current = term.raw_actions
+    return (current - 2 * previous + previous_previous).square().mean(dim=1)
