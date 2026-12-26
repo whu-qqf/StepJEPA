@@ -1,0 +1,4 @@
+*.onnx binary
+*.f32 binary
+*.pt binary
+*.tgz binary

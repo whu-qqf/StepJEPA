@@ -1,0 +1,82 @@
+{
+  "format": "stepjepa-wys-rel-v1-ort17",
+  "models": {
+    "actor": {
+      "inputs": {
+        "observation": [
+          1,
+          299
+        ]
+      },
+      "outputs": {
+        "action": [
+          1,
+          29
+        ]
+      },
+      "max_abs": {
+        "action": 4.76837158203125e-06
+      },
+      "sha256": "622cc6203f587b36548211012fc50c70d27874c2782b15c32a734dcc97cf7fb5",
+      "source_sha256": "6029a9ab5f867707b8ad6a0a74a101c0a8e94cf4d9d7b0c09ae5723d9ecd2beb"
+    },
+    "foothold_predictor": {
+      "inputs": {
+        "fpm": [
+          1,
+          70
+        ]
+      },
+      "outputs": {
+        "feet": [
+          1,
+          4
+        ]
+      },
+      "max_abs": {
+        "feet": 5.960464477539063e-08
+      },
+      "sha256": "8a2c0524dd2312e684de142b723b6bf40bc0db82169e670e2b7a1dad385f5d2b",
+      "source_sha256": "d44d2014caa349fe143bdf54b848cb62ed3e4921493ea3796985d052152ebe83"
+    },
+    "bev_sru": {
+      "inputs": {
+        "bev": [
+          1,
+          8,
+          2,
+          21,
+          23
+        ],
+        "history": [
+          1,
+          8,
+          99
+        ]
+      },
+      "outputs": {
+        "height": [
+          1,
+          21,
+          23
+        ],
+        "support": [
+          1,
+          21,
+          23
+        ]
+      },
+      "max_abs": {
+        "height": 1.0848045349121094e-05,
+        "support": 2.1755695343017578e-05
+      },
+      "sha256": "28728a683464f219cb143218062588acc619c46a342fdef45938205c821193d0",
+      "source_sha256": "f27038a877b5c0f2dee2f9732c801a0c44434027fa52e06a1d2c57a1c54cb663"
+    }
+  },
+  "source_manifest_sha256": "5343efb7db1a7aa326d009155684234a2798c4a35b195adbfabf2dd59ee72ea6",
+  "iteration": 3000,
+  "torch": "2.7.0+cu128",
+  "onnx": "1.22.0",
+  "ort": "1.28.0"
+}
