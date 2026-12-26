@@ -1,0 +1,376 @@
+{
+  "action_acc_l2_weight": 0.0,
+  "action_delay_jitter": 0.1,
+  "action_delay_max_ms": 30.0,
+  "action_delay_profile": "orin_v1",
+  "actor_encoding": "wys_rel_v1",
+  "command_fractions": {
+    "complex_random": 0.73,
+    "complex_stop": 0.1,
+    "complex_straight": 0.15,
+    "complex_turn": 0.02,
+    "flat_12_17": 0.1,
+    "flat_17_21": 0.15,
+    "flat_21_25": 0.1,
+    "flat_25_45": 0.3,
+    "flat_45_80": 0.1,
+    "flat_random": 0.1,
+    "flat_stop": 0.15
+  },
+  "command_ranges": {
+    "ang_vel_z": [
+      -1.0,
+      1.0
+    ],
+    "heading_command": false,
+    "lin_vel_x": [
+      0.0,
+      1.0
+    ],
+    "lin_vel_y": [
+      -0.2,
+      0.2
+    ]
+  },
+  "command_resampling_time_s": [
+    6.0,
+    10.0
+  ],
+  "corridor_wall_training": false,
+  "equivariant_actor": true,
+  "equivariant_fpm": true,
+  "foothold_scan_randomization": {
+    "noise": false,
+    "xy_drift_m": [
+      0.0,
+      0.0
+    ],
+    "z_drift_m": [
+      0.0,
+      0.0
+    ]
+  },
+  "joint_limit_rewards": {
+    "action_target_pos_limits": -5.0,
+    "dof_pos_limits": -2.0,
+    "enabled": true
+  },
+  "joint_speed_penalty": {
+    "aggregation": "mean of four substep sums over six joints",
+    "enabled": true,
+    "soft_limits_rad_s": {
+      "ankle_pitch": 8.5,
+      "ankle_roll": 8.5,
+      "knee": 9.0
+    },
+    "weight": -0.03
+  },
+  "joint_speed_penalty_weight": -0.03,
+  "lowspeed_straight_rewards": true,
+  "mode": "elev_support",
+  "num_envs": 1024,
+  "ood_terrain_training": false,
+  "physical_domain_randomization": {
+    "action_rate_l2": -0.01,
+    "actuator_pd_gain_scale": [
+      0.95,
+      1.05
+    ],
+    "com_offset_m": [
+      -0.05,
+      0.05
+    ],
+    "damping_scale": [
+      0.95,
+      1.05
+    ],
+    "dynamic_friction": [
+      0.3,
+      1.2
+    ],
+    "gravity_assist": false,
+    "gravity_offset_curriculum": false,
+    "joint_default_offset_rad": [
+      -0.01,
+      0.01
+    ],
+    "joint_friction": [
+      -0.05,
+      0.05
+    ],
+    "mass_scale": [
+      0.8,
+      1.2
+    ],
+    "material_friction": true,
+    "pelvis_constant_force_n": [
+      -7.0,
+      7.0
+    ],
+    "push_interval_s": [
+      4.0,
+      4.0
+    ],
+    "push_velocity": {
+      "pitch": [
+        -0.52,
+        0.52
+      ],
+      "roll": [
+        -0.52,
+        0.52
+      ],
+      "x": [
+        -0.5,
+        0.5
+      ],
+      "y": [
+        -0.5,
+        0.5
+      ],
+      "yaw": [
+        -0.78,
+        0.78
+      ],
+      "z": [
+        -0.2,
+        0.2
+      ]
+    },
+    "restitution": [
+      0.0,
+      0.5
+    ],
+    "static_friction": [
+      0.3,
+      1.6
+    ]
+  },
+  "reconstructor": "deploy/stepjepa/weights/bev_sru_checkpoint.pt",
+  "reconstructor_frozen": true,
+  "rollout_steps_per_env": 24,
+  "seed": 411,
+  "stage1": {
+    "hold_steps": 8,
+    "learning_rate": 0.0003,
+    "minibatch_size": 512,
+    "name": "risk_takeover_DAgger_plus_critic_GAE",
+    "release_steps": 4,
+    "risk_enter": 0.8,
+    "risk_release": 0.35,
+    "student_fraction": 0.2
+  },
+  "stage1_checkpoint": null,
+  "stage1_iterations": 3000,
+  "stage2": {
+    "acceleration_bin_ratio": [
+      3,
+      1
+    ],
+    "action_std_initial": 0.15,
+    "action_std_max": 0.2,
+    "action_std_min": 0.1,
+    "approx_kl_early_stop": 0.03,
+    "bc_weight": 2.0,
+    "complex_bc_weight": 2.0,
+    "complex_resampling_time_s": [
+      6.0,
+      10.0
+    ],
+    "entropy_coef": 0.001,
+    "flat_bc_weight": 0.5,
+    "flat_resampling_time_s": [
+      5.0,
+      10.0
+    ],
+    "learning_rate": 5e-05,
+    "log_ratio_clip": 2.0,
+    "low_accel_max": 0.65,
+    "min_reference_age": 10,
+    "name": "GuideWalk_teacher_anchored_PPO",
+    "probe_interval": 50,
+    "push_cooldown_steps": 50,
+    "push_interval_s": [
+      4.0,
+      4.0
+    ],
+    "push_velocity_range": {
+      "pitch": [
+        -0.52,
+        0.52
+      ],
+      "roll": [
+        -0.52,
+        0.52
+      ],
+      "x": [
+        -0.5,
+        0.5
+      ],
+      "y": [
+        -0.5,
+        0.5
+      ],
+      "yaw": [
+        -0.78,
+        0.78
+      ],
+      "z": [
+        -0.2,
+        0.2
+      ]
+    },
+    "reward_std": {
+      "straight_ang_vel_z_exp": 0.12,
+      "straight_heading_drift_2s_exp": 0.05,
+      "straight_lateral_drift_2s_exp": 0.08,
+      "track_lin_vel_xy_fine_exp": 0.15
+    },
+    "reward_terms": {
+      "stand_still_threshold": 0.08,
+      "straight_ang_vel_z_exp": 0.5,
+      "straight_heading_drift_2s_exp": 1.0,
+      "straight_lateral_drift_2s_exp": 0.75,
+      "track_lin_vel_xy_fine_exp": 1.0
+    },
+    "stand_still_std": 2.0,
+    "stand_still_weight": 2.5,
+    "straight_hold_mode": "full_segment",
+    "symmetry_loss_weight": 0.0,
+    "transition_probability": 0.5
+  },
+  "stage2_iterations": 3000,
+  "stage2_restart_after": 1000,
+  "stage2_resume": null,
+  "straight_coverage": true,
+  "strip_area_fraction": 0.5,
+  "strip_occlusion_probability": 0.5,
+  "student_domain_randomization": {
+    "action_delay_steps": 0,
+    "actor_state_noise": false,
+    "camera_jitter": false,
+    "closed_loop_state_clean": true,
+    "ranges": {
+      "ang_vel": [
+        -0.2,
+        0.2
+      ],
+      "ang_vel_spike_amplitude": 10.0,
+      "ang_vel_spike_probability": 0.0001,
+      "joint_pos": [
+        -0.01,
+        0.01
+      ],
+      "joint_vel": [
+        -1.5,
+        1.5
+      ],
+      "lin_vel": [
+        -0.15,
+        0.15
+      ],
+      "lin_vel_spike_amplitude": 5.0,
+      "lin_vel_spike_probability": 0.0001,
+      "post_scale": {
+        "ang_vel": 0.2,
+        "joint_vel": 0.05
+      },
+      "projected_gravity": [
+        -0.05,
+        0.05
+      ]
+    },
+    "wys_actor_encoding": true,
+    "wys_observation_noise": true
+  },
+  "student_symmetry_augmentation": true,
+  "substep_action_delay": true,
+  "task": "FPM-G1-WYS-DR-v0",
+  "teacher": "stepjepa/weights/wys_teacher/model_30000.pt",
+  "teacher_corruption": false,
+  "teacher_frozen": true,
+  "terrain_columns": [
+    "pyramid_stairs",
+    "pyramid_stairs",
+    "pyramid_stairs",
+    "pyramid_stairs_inv",
+    "pyramid_stairs_inv",
+    "pyramid_stairs_inv",
+    "boxes",
+    "boxes",
+    "boxes",
+    "random_rough",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope_inv",
+    "stepping_stones",
+    "stepping_stones",
+    "stepping_stones",
+    "stepping_stones",
+    "stepping_stones",
+    "stepping_stones",
+    "pit",
+    "flat",
+    "flat"
+  ],
+  "terrain_names": [
+    "pyramid_stairs",
+    "pyramid_stairs_inv",
+    "boxes",
+    "random_rough",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope_inv",
+    "stepping_stones",
+    "pit",
+    "flat"
+  ],
+  "terrain_rows": 10,
+  "training_terrain_registry": "fpm.terrains.TRAINING_TERRAINS_CFG",
+  "vx_ranges": {
+    "complex_random": [
+      0.0,
+      1.0
+    ],
+    "complex_stop": [
+      0.0,
+      0.0
+    ],
+    "complex_straight": [
+      0.18,
+      0.6
+    ],
+    "complex_turn": [
+      0.0,
+      0.0
+    ],
+    "flat_12_17": [
+      0.12,
+      0.17
+    ],
+    "flat_17_21": [
+      0.17,
+      0.21
+    ],
+    "flat_21_25": [
+      0.21,
+      0.25
+    ],
+    "flat_25_45": [
+      0.25,
+      0.45
+    ],
+    "flat_45_80": [
+      0.45,
+      0.8
+    ],
+    "flat_random": [
+      0.0,
+      1.0
+    ],
+    "flat_stop": [
+      0.0,
+      0.0
+    ]
+  },
+  "warm_start_stage2": null
+}
