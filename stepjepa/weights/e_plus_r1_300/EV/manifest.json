@@ -1,0 +1,167 @@
+{
+  "experiment": "EV",
+  "base_commit": "bc0b2a5587beba56455a1b744724e316c7504afb",
+  "mode": "elev_support",
+  "stage2_warm_start_iterations": 300,
+  "seed": 411,
+  "joint_speed_penalty_weight": -0.09,
+  "checkpoint_sha256": "1aeb3157ff4a23c1e02e8b850156d6d726df15985b284a7d146987cc743c38f5",
+  "joint_names": [
+    "left_hip_pitch_joint",
+    "right_hip_pitch_joint",
+    "waist_yaw_joint",
+    "left_hip_roll_joint",
+    "right_hip_roll_joint",
+    "waist_roll_joint",
+    "left_hip_yaw_joint",
+    "right_hip_yaw_joint",
+    "waist_pitch_joint",
+    "left_knee_joint",
+    "right_knee_joint",
+    "left_shoulder_pitch_joint",
+    "right_shoulder_pitch_joint",
+    "left_ankle_pitch_joint",
+    "right_ankle_pitch_joint",
+    "left_shoulder_roll_joint",
+    "right_shoulder_roll_joint",
+    "left_ankle_roll_joint",
+    "right_ankle_roll_joint",
+    "left_shoulder_yaw_joint",
+    "right_shoulder_yaw_joint",
+    "left_elbow_joint",
+    "right_elbow_joint",
+    "left_wrist_roll_joint",
+    "right_wrist_roll_joint",
+    "left_wrist_pitch_joint",
+    "right_wrist_pitch_joint",
+    "left_wrist_yaw_joint",
+    "right_wrist_yaw_joint"
+  ],
+  "wys_from_sdk": [
+    0,
+    6,
+    12,
+    1,
+    7,
+    13,
+    2,
+    8,
+    14,
+    3,
+    9,
+    15,
+    22,
+    4,
+    10,
+    16,
+    23,
+    5,
+    11,
+    17,
+    24,
+    18,
+    25,
+    19,
+    26,
+    20,
+    27,
+    21,
+    28
+  ],
+  "q0_rad": [
+    -0.18000000715255737,
+    -0.18000000715255737,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.4000000059604645,
+    0.4000000059604645,
+    0.20000000298023224,
+    0.20000000298023224,
+    -0.2199999988079071,
+    -0.2199999988079071,
+    0.20000000298023224,
+    -0.20000000298023224,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.6000000238418579,
+    0.6000000238418579,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "action_scale": 0.25,
+  "actor_input": "raw",
+  "actor_encoding_in_graph": "wys_rel_v1",
+  "opset": 17,
+  "interface": {
+    "actor": {
+      "inputs": {
+        "obs": [
+          1,
+          299
+        ]
+      },
+      "outputs": {
+        "action": [
+          1,
+          29
+        ]
+      },
+      "sample400_max_abs_error": 3.337860107421875e-06
+    },
+    "foothold_predictor": {
+      "inputs": {
+        "state": [
+          1,
+          70
+        ]
+      },
+      "outputs": {
+        "feet": [
+          1,
+          4
+        ]
+      },
+      "sample400_max_abs_error": 1.4901161193847656e-07
+    },
+    "bev_sru": {
+      "inputs": {
+        "coarse": [
+          1,
+          8,
+          2,
+          21,
+          23
+        ],
+        "history": [
+          1,
+          8,
+          99
+        ]
+      },
+      "outputs": {
+        "height": [
+          1,
+          21,
+          23
+        ],
+        "support": [
+          1,
+          21,
+          23
+        ]
+      },
+      "sample400_max_abs_error": 1.6689300537109375e-06
+    }
+  }
+}

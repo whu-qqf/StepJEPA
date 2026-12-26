@@ -1,0 +1,26 @@
+{
+  "actor": {
+    "ts_ort_max": 1.52587890625e-05,
+    "ort_mirror_max": 0.0,
+    "samples": 32,
+    "abs_lt_1e_5": false,
+    "replay_max": 2.86102294921875e-06,
+    "replay_mirror_max": 0.0,
+    "replay_frames": 4500,
+    "sha256": "284b8809ce3d891a6d89112b744a110719771127830cf25a3c8ec1ac4649139b"
+  },
+  "foothold_predictor": {
+    "ts_ort_max": 1.6391277313232422e-07,
+    "ort_mirror_max": 0.0,
+    "samples": 32,
+    "abs_lt_1e_5": true,
+    "sha256": "c5eace0b5c5778bbf27f733aba722dfd6920d268b2240fa0e8e2b0a20e403ec4"
+  },
+  "bev_sru": {
+    "ts_ort_max": 4.231929779052734e-06,
+    "ort_mirror_max": null,
+    "samples": 32,
+    "abs_lt_1e_5": true,
+    "sha256": "010763d3b172ab37abfd193880e131110a0ed46410ae1320ced936b84ff64d2a"
+  }
+}
