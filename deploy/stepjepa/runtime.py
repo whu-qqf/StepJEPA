@@ -6,6 +6,7 @@ projection, elevation/support reconstruction, foothold prediction and actor
 inference. It does not communicate with robot motors.
 """
 
+import json
 from collections import deque
 from pathlib import Path
 
@@ -29,8 +30,11 @@ class StepJEPARuntime:
             raise ValueError("depth_delay_frames must be 0 or 1")
         self.depth_delay_frames = depth_delay_frames
         root = Path(bundle_dir)
+        manifest = root / "manifest.json"
+        info = json.loads(manifest.read_text()) if manifest.exists() else {}
+        self.bev_full = info.get("mode") == "bev_full"
         self.actor = torch.jit.load(str(root / "actor.ts"), map_location=self.device).eval()
-        bev_name = "bev_sru_cuda.ts" if self.device.type == "cuda" else "bev_sru.ts"
+        bev_name = "bev_sru_cuda.ts" if self.device.type == "cuda" and not self.bev_full else "bev_sru.ts"
         bev_path = root / bev_name
         if not bev_path.is_file():
             raise FileNotFoundError(
@@ -38,7 +42,8 @@ class StepJEPARuntime:
                 "with a matching CPU or CUDA BEV-SRU artifact."
             )
         self.reconstructor = torch.jit.load(str(bev_path), map_location=self.device).eval()
-        self.foothold = torch.jit.load(str(root / "foothold_predictor.ts"), map_location=self.device).eval()
+        if not self.bev_full:
+            self.foothold = torch.jit.load(str(root / "foothold_predictor.ts"), map_location=self.device).eval()
         self.reset()
 
     def reset(self, *, depth_delay_frames=None):
@@ -50,7 +55,8 @@ class StepJEPARuntime:
         self._state = deque(maxlen=40)
         self._geometry = deque(maxlen=40)
         self._age = 0
-        self._previous_fpm_state = None
+        if not self.bev_full:
+            self._previous_fpm_state = None
 
     def _input(self, value, shape, name):
         tensor = torch.as_tensor(value, dtype=torch.float32, device=self.device)
@@ -108,17 +114,18 @@ class StepJEPARuntime:
         )
 
     @torch.inference_mode()
-    def step(self, depth, state, fpm_state, intrinsic, camera_to_map_quaternion,
-             camera_to_map_translation, body_to_map):
+    def step(self, depth, state, fpm_state=None, intrinsic=None, camera_to_map_quaternion=None,
+             camera_to_map_translation=None, body_to_map=None):
         depth = self._input(depth, (18, 32), "depth")
         if (depth < 0).any() or (depth > 1).any():
             raise ValueError("depth must be normalized to [0, 1]")
         state = self._input(state, (99,), "state")
-        fpm_state = self._input(fpm_state, (70,), "fpm_state")
         intrinsic = self._input(intrinsic, (3, 3), "intrinsic")
         camera_to_map_quaternion = self._input(camera_to_map_quaternion, (4,), "camera_to_map_quaternion")
         camera_to_map_translation = self._input(camera_to_map_translation, (3,), "camera_to_map_translation")
-        body_to_map = self._input(body_to_map, (2, 3), "body_to_map")
+        if not self.bev_full:
+            fpm_state = self._input(fpm_state, (70,), "fpm_state")
+            body_to_map = self._input(body_to_map, (2, 3), "body_to_map")
 
         self._depth.append(depth.clone())
         self._state.append(state.clone())
@@ -132,29 +139,34 @@ class StepJEPARuntime:
         height, support = self.reconstructor(coarse, state_batch)
         height, support = height[0], support[0]
 
-        fpm_input = fpm_state if self._previous_fpm_state is None else self._previous_fpm_state
-        feet_body = self.foothold(fpm_input[None]).reshape(2, 2)
-        feet_homogeneous = torch.cat((feet_body, torch.ones_like(feet_body[:, :1])), dim=-1)
-        feet_map = feet_homogeneous @ body_to_map.T
-        grid_coordinates = (feet_map + feet_map.new_tensor((.30, .50))) / .05
-        anchor = grid_coordinates.round().long()
-        offsets = torch.arange(-3, 4, device=self.device)
-        dx, dy = torch.meshgrid(offsets, offsets, indexing="ij")
-        x_index = anchor[:, 0, None] + dx.reshape(1, -1)
-        y_index = anchor[:, 1, None] + dy.reshape(1, -1)
-        valid = (x_index >= 0) & (x_index < 23) & (y_index >= 0) & (y_index < 21)
-        gather = y_index.clamp(0, 20) * 23 + x_index.clamp(0, 22)
-        height_patch = height.flatten().gather(0, gather.reshape(-1)).reshape(2, 49)
-        support_patch = support.flatten().gather(0, gather.reshape(-1)).reshape(2, 49)
-        valid = valid.reshape(2, 49)
-        height_patch = torch.where(valid, (-height_patch - .5).clamp(-1, 1), 0)
-        support_patch = torch.where(valid, support_patch, 0)
-        foothold_features = torch.cat((feet_body, height_patch), dim=-1).reshape(-1)
-        actor_input = torch.cat((state_history[-1], foothold_features, support_patch.reshape(-1)))
+        if self.bev_full:
+            bev_map = torch.stack(((-height - .5).clamp(-1, 1), support))
+            actor_input = torch.cat((state_history[-1], bev_map.flatten()))
+        else:
+            fpm_input = fpm_state if self._previous_fpm_state is None else self._previous_fpm_state
+            feet_body = self.foothold(fpm_input[None]).reshape(2, 2)
+            feet_homogeneous = torch.cat((feet_body, torch.ones_like(feet_body[:, :1])), dim=-1)
+            feet_map = feet_homogeneous @ body_to_map.T
+            grid_coordinates = (feet_map + feet_map.new_tensor((.30, .50))) / .05
+            anchor = grid_coordinates.round().long()
+            offsets = torch.arange(-3, 4, device=self.device)
+            dx, dy = torch.meshgrid(offsets, offsets, indexing="ij")
+            x_index = anchor[:, 0, None] + dx.reshape(1, -1)
+            y_index = anchor[:, 1, None] + dy.reshape(1, -1)
+            valid = (x_index >= 0) & (x_index < 23) & (y_index >= 0) & (y_index < 21)
+            gather = y_index.clamp(0, 20) * 23 + x_index.clamp(0, 22)
+            height_patch = height.flatten().gather(0, gather.reshape(-1)).reshape(2, 49)
+            support_patch = support.flatten().gather(0, gather.reshape(-1)).reshape(2, 49)
+            valid = valid.reshape(2, 49)
+            height_patch = torch.where(valid, (-height_patch - .5).clamp(-1, 1), 0)
+            support_patch = torch.where(valid, support_patch, 0)
+            foothold_features = torch.cat((feet_body, height_patch), dim=-1).reshape(-1)
+            actor_input = torch.cat((state_history[-1], foothold_features, support_patch.reshape(-1)))
         action = self.actor(actor_input[None])[0]
         if not torch.isfinite(action).all():
             raise RuntimeError("StepJEPA produced a non-finite action")
-        self._previous_fpm_state = fpm_state.clone()
+        if not self.bev_full:
+            self._previous_fpm_state = fpm_state.clone()
         self._age += 1
         return {
             "action": action,
@@ -162,7 +174,6 @@ class StepJEPARuntime:
             "coarse": coarse[0, -1],
             "height": height,
             "support_probability": support,
-            "feet_body": feet_body,
-            "feet_map": feet_map,
+            **({} if self.bev_full else {"feet_body": feet_body, "feet_map": feet_map}),
             "actor_observation": actor_input,
         }

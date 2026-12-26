@@ -10,9 +10,9 @@ from torch.distributions import Normal
 class GuideWalkActorCritic(nn.Module):
     def __init__(self, mode, actor_obs_dim, critic_obs_dim, num_actions, action_std=.225, equivariant_actor: bool = False):
         super().__init__()
-        if mode not in ("elev_support", "elev_only", "depth8_only"):
+        if mode not in ("elev_support", "elev_only", "depth8_only", "bev_full"):
             raise ValueError(f"Unsupported GuideWalk mode {mode!r}")
-        expected = {"elev_support": 299, "elev_only": 201, "depth8_only": 99 + 8 * 18 * 32}[mode]
+        expected = {"bev_full": 1065, "elev_support": 299, "elev_only": 201, "depth8_only": 99 + 8 * 18 * 32}[mode]
         if actor_obs_dim != expected:
             raise ValueError(f"{mode} expects {expected} observation values, received {actor_obs_dim}")
         self.mode = mode
@@ -29,6 +29,15 @@ class GuideWalkActorCritic(nn.Module):
                 nn.Flatten(), nn.Linear(32 * 5 * 8, 102), nn.ELU(),
             )
             actor_features = 201
+        elif mode == "bev_full":
+            self.bev_encoder = nn.Sequential(
+                nn.Conv2d(2, 16, 3, stride=1, padding=1), nn.ELU(),
+                nn.Conv2d(16, 32, 3, stride=2, padding=1), nn.ELU(),
+                nn.Conv2d(32, 32, 3, stride=2, padding=1), nn.ELU(),
+                nn.Conv2d(32, 32, 3, stride=2, padding=1), nn.ELU(),
+                nn.Flatten(), nn.Linear(32 * 3 * 3, 128), nn.ELU(),
+            )
+            actor_features = 227
         self.actor = nn.Sequential(
             nn.Linear(actor_features, 512), nn.ELU(),
             nn.Linear(512, 256), nn.ELU(),
@@ -48,6 +57,9 @@ class GuideWalkActorCritic(nn.Module):
         if self.mode == "depth8_only":
             state, depth = student[:, :99], student[:, 99:].reshape(-1, 8, 18, 32)
             return torch.cat((state, self.depth_encoder(depth.nan_to_num())), dim=-1)
+        if self.mode == "bev_full":
+            bev = student[:, 99:].reshape(-1, 2, 21, 23)
+            return torch.cat((student[:, :99], self.bev_encoder(bev)), dim=-1)
         return student
 
     def mean(self, observations):

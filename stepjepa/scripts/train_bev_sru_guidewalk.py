@@ -16,7 +16,7 @@ parser.add_argument("--teacher", type=Path, required=True)
 parser.add_argument("--reconstructor", type=Path,
                     help="Frozen BEV-SRU checkpoint. Required except in depth8_only mode.")
 parser.add_argument("--output", type=Path, required=True)
-parser.add_argument("--mode", choices=("elev_support", "elev_only", "depth8_only"), required=True)
+parser.add_argument("--mode", choices=("elev_support", "elev_only", "depth8_only", "bev_full"), required=True)
 parser.add_argument("--num-envs", type=int, default=1024)
 parser.add_argument("--stage1-iterations", type=int, default=2000)
 parser.add_argument("--stage2-iterations", type=int, default=1500, help="Total number of PPO updates")
@@ -55,6 +55,7 @@ parser.add_argument("--stage2-entropy-coef", type=float, default=.001)
 parser.add_argument("--stage2-learning-rate", type=float, default=5e-5)
 parser.add_argument("--stage2-action-std", type=float, default=.15)
 parser.add_argument("--stage2-action-std-max", type=float, default=.20)
+parser.add_argument("--seed", type=int, default=411)
 parser.add_argument("--smoke", action="store_true", help="Run five Stage 1 and five Stage 2 updates")
 parser.add_argument("--alignment-only", action="store_true", help="Run online geometry/reconstruction self-check only")
 parser.add_argument("--risk-enter", type=float, default=.8)
@@ -64,6 +65,8 @@ parser.add_argument("--risk-release-steps", type=int, default=4)
 parser.add_argument("--risk-student-fraction", type=float, default=.2)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
+if args.mode == "bev_full" and args.equivariant_fpm:
+    parser.error("--equivariant-fpm is incompatible with bev_full")
 if args.mode != "depth8_only" and (args.reconstructor is None or not args.reconstructor.is_file()):
     parser.error(f"Missing frozen BEV-SRU checkpoint: {args.reconstructor}")
 if not args.teacher.is_file():
@@ -347,7 +350,7 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
 
 def main():
     torch.set_num_threads(4)
-    seed = 411
+    seed = args.seed
     torch.manual_seed(seed)
     cfg = load_cfg_from_registry(TASK, "env_cfg_entry_point")
     agent = load_cfg_from_registry(TASK, "rsl_rl_cfg_entry_point")
@@ -541,6 +544,10 @@ def main():
             (args.output / f"layout_{args.phase}.json").write_text(json.dumps(diag.term.layout, indent=2))
 
         obs = env.get_observations()
+        if args.mode == "bev_full":
+            assert obs["student"].shape == (args.num_envs, 1065)
+            assert not any(hasattr(env, name) for name in ("_prev_fpm_state", "_eq_fpm", "closed_loop_scan"))
+            print("[BEV FULL] 1065D student, no FPM or local scan", flush=True)
         if args.smoke and args.wys_observation_noise:
             # Compare clean encoding to the corresponding WYS terms in StepJEPA order.
             raw = env.states[-1]
@@ -581,7 +588,7 @@ def main():
         optimizer = torch.optim.Adam(policy.parameters(), lr=learning_rate)
         (args.output / "observation_shapes.json").write_text(json.dumps({
             "student_raw_dim": obs["student"].shape[-1],
-            "actor_feature_dim": {"elev_support": 299, "elev_only": 201, "depth8_only": 201}[args.mode],
+            "actor_feature_dim": {"bev_full": 227, "elev_support": 299, "elev_only": 201, "depth8_only": 201}[args.mode],
             "critic_dim": obs["critic"].shape[-1],
             "actions": env.num_actions,
         }, indent=2) + "\n")
@@ -740,9 +747,9 @@ def main():
             save_checkpoint(policy, obs, stage=1, iteration=iterations_stage1, name="stage1_final.pt")
             return
 
-        probe = args.mode == "elev_support" and args.lowspeed_straight_rewards and full
+        probe = args.mode in ("elev_support", "bev_full") and args.lowspeed_straight_rewards and full
         if probe:
-            initial = {"stage": 2, "iteration": start_iteration, **symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device)}
+            initial = {"stage": 2, "iteration": start_iteration, **symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device, args.mode)}
             log_stream.write(json.dumps(initial, allow_nan=False) + "\n")
             log_stream.flush()
             print(initial, flush=True)
@@ -759,7 +766,7 @@ def main():
                                                        2.0 * (~flat("flat_env")).float())
                                     if args.lowspeed_straight_rewards else None)
             if probe and (iteration % 50 == 0 or iteration == stop_iteration or (args.equivariant_actor and iteration == 10)):
-                metrics.update(symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device))
+                metrics.update(symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device, args.mode))
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
             row = {"stage": 2, "iteration": iteration, **metrics,
                    "mean_reward": data["mean_reward"], "mean_ep_len": mean_len,

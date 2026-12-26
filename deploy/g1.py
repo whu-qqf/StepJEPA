@@ -1,6 +1,7 @@
 """Shared G1-29 observation and kinematics contract. No motor I/O."""
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 
 import numpy as np
@@ -117,6 +118,9 @@ class Inference:
     def __init__(self, device, delay, head=Head(), *, fast=None):
         self.device = torch.device(device)
         self.fast = self.device.type == "cuda" if fast is None else bool(fast)
+        manifest = BUNDLE / "manifest.json"
+        if self.fast and manifest.is_file() and json.loads(manifest.read_text()).get("mode") == "bev_full":
+            self.fast = False
         runtime_cls = FastStepJEPARuntime if self.fast else StepJEPARuntime
         self.runtime = runtime_cls(BUNDLE, device=device, depth_delay_frames=delay)
         self.head = head
@@ -160,6 +164,13 @@ class Inference:
                 Q0,
                 np.zeros_like(Q0),
             )
+        elif self.runtime.bev_full:
+            depth = hiking_depth(metres)
+            actor = torch.as_tensor(np.concatenate((
+                state.linear, state.angular, state.base.inv().apply([0, 0, -1]),
+                state.q, state.dq, self.previous, command,
+            )), dtype=torch.float32)
+            fpm = None
         else:
             depth = hiking_depth(metres)
             actor, fpm = pack_states(

@@ -72,7 +72,7 @@ try:
     checkpoint_meta = torch.load(CKPT, map_location='cpu', weights_only=True)
     env,_,_=make_env_and_policy(task,cfg,agent,str(D/'source/stepjepa/weights/wys_teacher/model_30000.pt'),
         args.device,bev_checkpoint=str(D/'source/deploy/stepjepa/weights/bev_sru_checkpoint.pt'),
-        closed_loop_mode='elev_support',wys_actor_encoding=True,
+        closed_loop_mode=checkpoint_meta['mode'],wys_actor_encoding=True,
         equivariant_fpm=bool(checkpoint_meta.get('equivariant_fpm', False)))
     env.evaluation_occlusion=0
     env.cached=None
@@ -80,7 +80,7 @@ try:
     env.depth_term._num_delayed_frames.fill_(1)
     u=env.unwrapped
     assert abs(u.step_dt-.02)<1e-6
-    student=load_guidewalk_student('elev_support',CKPT,obs,env.num_actions,env.device)
+    student=load_guidewalk_student(checkpoint_meta['mode'],CKPT,obs,env.num_actions,env.device)
     assert student.equivariant_actor == bool(checkpoint_meta.get('equivariant_actor', False))
     robot=u.scene['robot']
     ankles=[robot.joint_names.index(s+'_ankle_pitch_joint') for s in ('left','right')]
