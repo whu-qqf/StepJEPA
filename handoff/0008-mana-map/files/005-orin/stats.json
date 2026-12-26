@@ -1,0 +1,101 @@
+{
+  "recording": {
+    "mcap_files": 3,
+    "bytes": 1446688596,
+    "duration_s": 323.11294257,
+    "udp_rcvbuf_errors_delta": 0,
+    "recorder_exit": 0,
+    "requested_socket_receive_mib": 16,
+    "cloud_join_header_ms": [
+      98.832128,
+      101.869312
+    ],
+    "imu_join_header_ms": [
+      5.90976,
+      5.683456
+    ]
+  },
+  "timing": {
+    "cloud_header": {
+      "p95_max_ms": [
+        104.08734719999998,
+        108.83737599999999
+      ],
+      "n": 3226,
+      "span_s": 323.098572032
+    },
+    "cloud_log": {
+      "p95_max_ms": [
+        104.8932694,
+        112.81255999999999
+      ],
+      "n": 3226,
+      "span_s": 323.086792387
+    },
+    "imu_header": {
+      "p95_max_ms": [
+        7.776307199999995,
+        19.527424
+      ],
+      "n": 64626,
+      "span_s": 323.121221888
+    },
+    "imu_log": {
+      "p95_max_ms": [
+        11.25395719999999,
+        26.273429
+      ],
+      "n": 64626,
+      "span_s": 323.11294257
+    },
+    "scan_gap_gt150ms": 0,
+    "imu_gap_gt10ms": 1893,
+    "imu_gap_gt20ms": 0,
+    "uncovered": [
+      0
+    ]
+  },
+  "offline": {
+    "input_scans": 3225,
+    "imu_samples": 64626,
+    "updates": 3222,
+    "duration_s": 322.69243816061044,
+    "voxel_m": 0.05,
+    "minimum_scans": 2,
+    "deskewed_points": 15892678,
+    "occupied_voxels": 1142167,
+    "retained_voxels": 828608,
+    "mean_plane_residual_p95_m": 0.03073545974474777,
+    "max_scan_gap_s": 0.10835738027247999,
+    "end_separation_m": 1.3143255745664602,
+    "end_yaw_deg": 142.0611855792821,
+    "imu_path_m": 134.13239059787074,
+    "loop_correction": false,
+    "frame": "first updated lidar IMU, gravity up, initial IMU X projected"
+  },
+  "end_windows": {
+    "window_s": 3.0,
+    "samples": 3222,
+    "duration_s": 322.69243816061044,
+    "max_gap_ms": 108.35738027247999,
+    "start": {
+      "n": 30,
+      "spread_p95_mm": 7.037667985150726,
+      "yaw_spread_p95_deg": 0.049311153279650174
+    },
+    "end": {
+      "n": 30,
+      "spread_p95_mm": 5.8079358704609,
+      "yaw_spread_p95_deg": 0.09106687488668816
+    },
+    "horizontal_mm": 1318.5954608504471,
+    "vertical_abs_mm": 1.0402243882605093,
+    "separation_mm": 1318.5958711607514,
+    "yaw_delta_deg": 142.09881616736143
+  },
+  "readback": {
+    "pcl_points": 828608,
+    "pose_rows_checked": 3222
+  },
+  "independent_relocalization_tested": false
+}
