@@ -1,0 +1,66 @@
+{
+  "method": "StepJEPA elev_support",
+  "student_stage": 2,
+  "student_iteration": 300,
+  "student_observation_dim": 299,
+  "actor_encoding": "wys_rel_v1",
+  "equivariant_actor": true,
+  "actor_verification": {
+    "max_python_error": 0.0,
+    "max_mirror_error": 0.0
+  },
+  "equivariant_fpm": true,
+  "foothold_verification": {
+    "max_python_error": 0.0,
+    "max_mirror_error": 0.0
+  },
+  "actor_torchscript_input": "raw",
+  "action_dim": 29,
+  "critic_observation_dim": 894,
+  "depth_frames": 8,
+  "depth_shape": [
+    18,
+    32
+  ],
+  "bev_shape": [
+    2,
+    21,
+    23
+  ],
+  "bev_torchscript": {
+    "cpu": "bev_sru.ts",
+    "cuda": null
+  },
+  "reconstruction_bounds_m": [
+    -1.5,
+    0.5
+  ],
+  "weights": {
+    "actor.ts": {
+      "bytes": 1297481,
+      "sha256": "28f3ba6c2c822a6a060b6609cb3ab39b214cccc75c1d11f17e2279f2f235a9ba"
+    },
+    "bev_sru.ts": {
+      "bytes": 930617,
+      "sha256": "8920a9ba3e5d5daa025d402ea00bca151aa850a6e67685391a933557b2968e6b"
+    },
+    "foothold_predictor.ts": {
+      "bytes": 118356,
+      "sha256": "003d15b23b9c5860c85aca683a69c36f2a3503e6c0e950d64862da2f82248277"
+    },
+    "student_stage2_300.pt": {
+      "bytes": 3783779,
+      "sha256": "ab460d5a82f85aeefb7d1f243d3490f9e7ea95546c4cb3332c77b85fbf62f347"
+    },
+    "bev_sru_checkpoint.pt": {
+      "bytes": 1435915,
+      "sha256": "7bf75094e9a35b7f2e18ef8956ca9ceb0ce5b9dfe775cc8e5371e7ea1d4427e3"
+    }
+  },
+  "sources": {
+    "student": "elev_support Stage 2 checkpoint, iteration 300",
+    "reconstructor": "frozen warp-JEPA BEV-SRU checkpoint used by the student",
+    "foothold_model": "paired WYS foot predictor TorchScript checkpoint",
+    "bev_source": "BEV-SRU inference implementation bundled with StepJEPA"
+  }
+}
