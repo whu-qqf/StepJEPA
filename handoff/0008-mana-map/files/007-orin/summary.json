@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-27",
+  "map_revision": "005",
+  "mode": "read_only_localization",
+  "field_commit": "eb40ee41b2248070927969b45ca13521379ae2f6",
+  "packaged_commit": "e1848adb0c4efa9d582b7d34ce2bd3b4bc09fa84",
+  "separate_observation_windows": [
+    {"stage":"before_buffer_change","seconds":30,"web_valid":155,"polls":300,"udp_drop_delta":185,"estimated_gap_s":14.694},
+    {"stage":"after_buffer_change","seconds":90,"web_valid":900,"polls":900,"udp_drop_delta":0,"estimated_gap_s":0},
+    {"stage":"buffered_previous_tracker_motion","seconds":60,"web_valid":464,"polls":600,"estimated_gap_s":13.518,"independent_cloud_count":599,"max_cloud_interval_ms":114.806},
+    {"stage":"buffered_local_tracker_motion","seconds":60,"web_valid":600,"polls":600,"udp_drop_delta":0,"estimated_gap_s":0}
+  ],
+  "final_window_after_initialization": {
+    "lidar_service_valid_polls":600,
+    "propagated_polls":599,
+    "initializations_including_startup":1,
+    "global_searches_during_tracking":0,
+    "sequence_resets":0,
+    "match_hz_from_sequence":9.9667,
+    "match_ms":{"p50":36.05,"p95":66.71,"max":125.73},
+    "web_map_age_ms":{"p50":114,"p95":188.1,"max":240},
+    "propagation_input_age_ms":{"p50":15,"p95":28,"max":55},
+    "span_x_m":6.2433,
+    "span_y_m":1.6134,
+    "span_yaw_deg":62.78
+  },
+  "same_source_replay":{"segments":7,"accepted":700,"frames":700,"position_difference_p95_m":0.05339,"rotation_difference_p95_deg":0.4114},
+  "independent_ground_truth":false,
+  "remote_browser_measured":false,
+  "hiking_control_connected":false
+}
