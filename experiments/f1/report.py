@@ -81,13 +81,15 @@ def score(isaac, mj, m, flats):
         for s in moving:
             target = float(s.split("_")[1])
             x = group(r, m, "shadow", [s])
-            errors.extend(
-                [
-                    min(1, abs(float(t["vx"]) - target) / target)
-                    if t["vx"] and t["success"] == "1"
-                    else 1
-                    for t in x
-                ]
+            errors.append(
+                np.mean(
+                    [
+                        min(1, abs(float(t["vx"]) - target) / target)
+                        if t["vx"] and t["success"] == "1"
+                        else 1
+                        for t in x
+                    ]
+                )
             )
     quality = dict(
         route_safe=balanced(isaac, "strict", ROUTES, "safe_guard"),

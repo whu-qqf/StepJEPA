@@ -24,7 +24,7 @@ for model in "$best" F1_500; do
 done
 for model in E0 "$best"; do cp "$V/$model/full.json" "$results/${model}_full.json"; done
 cp "$D/F1/stage2_final.pt" "$dest/F1_500/"
-printf '%s\n' "$(git rev-parse HEAD)" > "$dest/training_commit.txt"
+if [[ -s "$D/logs/train_source.txt" ]]; then cp "$D/logs/train_source.txt" "$dest/training_commit.txt"; else cp "$D/logs/commit.txt" "$dest/training_commit.txt"; fi
 (cd "$dest"; find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS; sha256sum -c SHA256SUMS)
 (cd "$results"; sha256sum *.csv *.json *.md *.txt > SHA256SUMS; sha256sum -c SHA256SUMS)
 git add -f -- "$dest" "$results"
