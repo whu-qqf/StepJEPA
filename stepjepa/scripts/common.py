@@ -18,12 +18,13 @@ def make_env_and_policy(
     action_delay_steps=0, camera_jitter=False, equivariant_fpm=False,
     substep_action_delay=False, action_delay_profile="orin_v1", action_delay_jitter=.10,
     action_delay_max_ms=30.0, joint_speed_penalty=False,
-    action_acc_l2_weight=0.0,
+    action_acc_l2_weight=0.0, deployment_actuator_emulation=False, field_profile="",
+    field_position=True, field_rate=True, field_envelope=False, field_effort=True,
 ):
     run_dir = os.path.dirname(os.path.abspath(checkpoint))
     env_cfg.log_dir = run_dir
     env_cfg.load_run_dir = run_dir
-    instrument_substeps = substep_action_delay or joint_speed_penalty or action_acc_l2_weight != 0
+    instrument_substeps = deployment_actuator_emulation or substep_action_delay or joint_speed_penalty or action_acc_l2_weight != 0
     if instrument_substeps:
         if action_delay_steps:
             raise ValueError("substep action delay cannot be combined with action_delay_steps")
@@ -37,6 +38,9 @@ def make_env_and_policy(
             **values, substep_action_delay=substep_action_delay,
             action_delay_profile=action_delay_profile, action_delay_jitter=action_delay_jitter,
             action_delay_max_ms=action_delay_max_ms,
+            deployment_actuator_emulation=deployment_actuator_emulation, field_profile=field_profile,
+            field_position=field_position, field_rate=field_rate, field_envelope=field_envelope,
+            field_effort=field_effort,
         )
     if device is not None:
         env_cfg.sim.device = device

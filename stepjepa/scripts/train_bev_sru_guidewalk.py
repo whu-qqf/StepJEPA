@@ -33,6 +33,12 @@ parser.add_argument("--action-delay-steps", type=int, default=0,
                     help="Randomize execution delay uniformly from zero through this many control steps")
 parser.add_argument("--substep-action-delay", action="store_true",
                     help="Enable GPU-vectorized 200 Hz action delay randomization")
+parser.add_argument("--deployment-actuator-emulation", action="store_true")
+parser.add_argument("--field-profile", default="")
+parser.add_argument("--field-position", action=argparse.BooleanOptionalAction, default=True)
+parser.add_argument("--field-rate", action=argparse.BooleanOptionalAction, default=True)
+parser.add_argument("--field-envelope", action=argparse.BooleanOptionalAction, default=False)
+parser.add_argument("--field-effort", action=argparse.BooleanOptionalAction, default=True)
 parser.add_argument("--action-delay-profile", choices=("orin_v1", "uniform_test"), default="orin_v1")
 parser.add_argument("--action-delay-jitter", type=float, default=.10)
 parser.add_argument("--action-delay-max-ms", type=float, default=30.0)
@@ -110,6 +116,11 @@ if not 0 <= args.action_delay_jitter <= 1:
 if args.save_interval < 1 or not all(math.isfinite(v) and v > 0 for v in
                                      (args.joint_speed_soft_limit_knee, args.joint_speed_soft_limit_ankle)):
     parser.error("Save interval and both soft limits must be positive and finite")
+if args.deployment_actuator_emulation and (args.mode != "elev_support" or not args.field_profile):
+    parser.error("Deployment emulation requires elev_support and --field-profile")
+field_options = dict(deployment_actuator_emulation=args.deployment_actuator_emulation,
+                     field_position=args.field_position, field_rate=args.field_rate,
+                     field_envelope=args.field_envelope, field_effort=args.field_effort)
 stage1_iterations = 5 if args.smoke else args.stage1_iterations
 stage2_iterations = 5 if args.smoke else args.stage2_iterations
 ppo_boundary = min(2, stage2_iterations - 1) if args.smoke else args.stage2_restart_after
@@ -439,6 +450,8 @@ def main():
     config_path = args.output / "config.json"
     config = {
         "task": TASK,
+        **field_options,
+        "field_profile": args.field_profile,
         "actor_encoding": ACTOR_ENCODING,
         "equivariant_actor": bool(args.equivariant_actor),
         "equivariant_fpm": bool(args.equivariant_fpm),
@@ -589,6 +602,7 @@ def main():
         action_delay_max_ms=args.action_delay_max_ms,
         joint_speed_penalty=args.joint_speed_penalty,
         action_acc_l2_weight=args.action_acc_l2_weight,
+        field_profile=args.field_profile, **field_options,
         camera_jitter=args.camera_jitter,
         equivariant_fpm=args.equivariant_fpm,
     )
@@ -601,6 +615,10 @@ def main():
             max_ms = term.cfg.action_delay_max_ms
             term.cfg.action_delay_jitter = 0.0
             try:
+                if term.field_drive is not None:
+                    from fpm.field_probe import verify_targets
+                    verify_targets(env)
+                    return
                 patterns = {
                     2: [-1, -1, 0, 0],
                     4: [-1, -1, -1, -1, 0, 0, 0, 0],
@@ -683,6 +701,8 @@ def main():
                                 joint_speed_soft_limit_knee=9., joint_speed_soft_limit_ankle=8.5,
                                 joint_speed_penalty_mode="mean",
                                 action_acc_l2_weight=0.)
+                defaults.update(deployment_actuator_emulation=False, field_position=True, field_rate=True,
+                                field_envelope=False, field_effort=True)
                 for key, default in defaults.items():
                     if saved.get(key, default) != getattr(args, key):
                         raise ValueError(f"Resume configuration mismatch for {key}")
@@ -935,7 +955,7 @@ def save_checkpoint(policy, obs, *, stage, iteration, name):
         raise RuntimeError(f"Refusing to save a checkpoint with non-finite parameters at iteration {iteration}")
     path = args.output / name
     temporary = path.with_suffix(".tmp")
-    torch.save({"model": policy.state_dict(), "equivariant_actor": bool(args.equivariant_actor),
+    torch.save({**field_options, "model": policy.state_dict(), "equivariant_actor": bool(args.equivariant_actor),
                  "equivariant_fpm": bool(args.equivariant_fpm),
                  "joint_limit_rewards": bool(args.joint_limit_rewards),
                  "substep_action_delay": bool(args.substep_action_delay),

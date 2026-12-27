@@ -23,6 +23,13 @@ class DelayedJointPositionAction(JointPositionAction):
             raise ValueError("Jitter probability must be in [0, 1]")
         self._max_substeps = int(cfg.action_delay_max_ms / 5)
         self.queue = DelayedTargetQueue(self._asset.data.default_joint_pos[:, self._joint_ids], self._max_substeps)
+        self.field_drive = None
+        if getattr(cfg, "deployment_actuator_emulation", False):
+            from fpm.field_drive import FieldDrive
+            self.field_drive = FieldDrive(cfg.field_profile, self._joint_names,
+                                          self.queue.applied_target, env.physics_dt,
+                                          position=cfg.field_position, rate=cfg.field_rate,
+                                          envelope=cfg.field_envelope, effort=cfg.field_effort)
         self._probabilities = torch.tensor(ORIN_V1, device=self.device)
         self._episode_delay = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
         self.requested_delay_steps = torch.zeros_like(self._episode_delay)
@@ -68,8 +75,12 @@ class DelayedJointPositionAction(JointPositionAction):
         # Calls 2..4 precede integration and observe dq after integrations 1..3.
         self.monitor.before_substep(self._cycle_substep, self._asset.data.joint_vel[:, self._six_ids])
         self._cycle_substep += 1
-        if self.cfg.substep_action_delay:
-            target = self.queue.advance()
+        if self.cfg.substep_action_delay or self.field_drive is not None:
+            target = self.queue.advance() if self.cfg.substep_action_delay else self.processed_actions
+            if self.field_drive is not None:
+                state = self._asset.data
+                target = self.field_drive.step(target, state.joint_pos[:, self._joint_ids],
+                                              state.joint_vel[:, self._joint_ids])
             self._asset.set_joint_position_target(target, joint_ids=self._joint_ids)
             self.applied_action.copy_((target - self._offset) / self._scale)
             if self._trace_targets:
@@ -86,6 +97,8 @@ class DelayedJointPositionAction(JointPositionAction):
         super().reset(ids)
         defaults = self._asset.data.default_joint_pos[ids][:, self._joint_ids]
         self.queue.reset(ids, defaults)
+        if self.field_drive is not None:
+            self.field_drive.reset(ids, defaults)
         self.monitor.reset(ids)
         count = defaults.shape[0]
         if self.cfg.substep_action_delay:
@@ -126,3 +139,9 @@ class DelayedJointPositionActionCfg(JointPositionActionCfg):
     action_delay_profile: str = "orin_v1"
     action_delay_jitter: float = .10
     action_delay_max_ms: float = 30.
+    deployment_actuator_emulation: bool = False
+    field_profile: str = ""
+    field_position: bool = True
+    field_rate: bool = True
+    field_envelope: bool = False
+    field_effort: bool = True

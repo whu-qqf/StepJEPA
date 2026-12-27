@@ -201,6 +201,8 @@ class ElevPolicyEnv(FiniteRslRlVecEnvWrapper):
                 heights.append(height_sequence[:, -1].float().clamp(-1.5, .5))
                 supports.append(support_logits[:, -1].float().sigmoid())
         height = torch.cat(heights)
+        if getattr(self, "field_scan", None) is not None:
+            self.field_scan(height, scanner)
         support_prob = torch.cat(supports)
 
         check_alignment = not self._bev_model_verified and bool((self.age >= 35).any())

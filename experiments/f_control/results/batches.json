@@ -1,0 +1,26 @@
+{
+  "flat": {
+    "n": 1872,
+    "target_max_error": 0.0,
+    "ticks": 3200,
+    "reset_errors": 0,
+    "initial_max_delta": 0,
+    "max_contacts": null
+  },
+  "stairs": {
+    "n": 1664,
+    "target_max_error": 0.0,
+    "ticks": 2400,
+    "reset_errors": 0,
+    "initial_max_delta": 0,
+    "max_contacts": 34.0
+  },
+  "sparse": {
+    "n": 832,
+    "target_max_error": 0.0,
+    "ticks": 6400,
+    "reset_errors": 0,
+    "initial_max_delta": 0,
+    "max_contacts": null
+  }
+}
