@@ -1,0 +1,40 @@
+{
+  "scope": "F offline simulation only",
+  "verified_at": "2026-12-27T12:38:59+08:00",
+  "checked_commit": "2d06e359b2fed2e2f5537d3527866e0dd9ee55cb",
+  "source_profile_sha256": "a5139ad53b8c7cc2b74512f7150743f93839a39dff0af2875c30f76c09966e08",
+  "attachment": "handoff/0002-straight/files/001-server/eval-inputs.json",
+  "attachment_sha256": "02a047ab9a572f9cb33bd86ccdc365c0c3f4092564a6195aa9a9e0f96ba8c15d",
+  "approved_profile_sha256": "b083e06c68ad2db6cb619562a5aa305ed7552bb9e1324df9c43de8835b5ef47d",
+  "profile_encoding": "(json.dumps(data['profile'], indent=2) + chr(10)).encode('utf-8')",
+  "only_removed_key": "unit_id",
+  "byte_equal_after_removal": true,
+  "source_roundtrip_byte_equal": true,
+  "joints_sha256": "3bce2474b90d2a2cd35a22fe7c297149621e5e7f41b10dc8887a4db2da2889e7",
+  "sdk_order_identical": true,
+  "wys_permutation_verified": true,
+  "axis_count": 29,
+  "exact_matches": {
+    "kp": 29,
+    "kd": 29,
+    "effort": 29,
+    "lo": 29,
+    "hi": 29,
+    "error": 29,
+    "rate": 29,
+    "speed": 29
+  },
+  "comparisons": 232,
+  "differences": [],
+  "max_abs_delta": 0,
+  "top_level_matches": {
+    "machine": 5,
+    "tilt": 0.6,
+    "gyro": 5.0,
+    "temp": 60.0,
+    "settle": 0.15,
+    "duration": 0.0
+  },
+  "all_rate_rad_s": 12,
+  "all_speed_rad_s": 10
+}
