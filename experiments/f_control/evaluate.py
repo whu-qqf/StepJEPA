@@ -86,7 +86,8 @@ def run(env, rows, doc):
             {f"F1_{i}": D / "F1" / f"stage2_{i}.pt" for i in range(100, 501, 100)}
         )
     students = [
-        load_guidewalk_student("elev_support", ck, obs, 29, u.device) for ck in models
+        load_guidewalk_student("elev_support", ck, obs, 29, u.device)
+        for ck in models.values()
     ]
     steps = dict(flat=800, stairs=600, sparse=1600, probe=350)[args.suite]
     rec = Recorder(env, rows, args.out, steps, args.suite in ("stairs", "probe"))

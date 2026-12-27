@@ -3,9 +3,10 @@ source "$(dirname "$0")/env.sh"
 exec 8>"$D/logs/evaluation.lock"
 flock -n 8
 trap 'echo "Evaluation failed on line $LINENO at $(date)" >&2' ERR
-echo "Waiting for trainer $1 on $CUDA_VISIBLE_DEVICES"
+run_logs=$(mktemp -d "$D/logs/queue.XXXXXX")
+echo "Evaluation logs: $run_logs on $CUDA_VISIBLE_DEVICES"
 while [[ ! -e "$D/logs/train.status" ]]; do
-    if ! kill -0 "$1" 2>/dev/null; then sleep 2; test -s "$D/logs/train.status"; break; fi
+    if ! kill -0 "${1:?missing trainer PID}" 2>/dev/null; then sleep 2; test -s "$D/logs/train.status"; break; fi
     sleep 10
 done
 test "$(cat "$D/logs/train.status")" = 0
@@ -24,11 +25,22 @@ run_flat_cpu() {
         mkdir -p "$V/$model"
         if [[ ! -s "$bundle/manifest.json" ]]; then
             "$P" "$S/deploy/stepjepa/export_bundle.py" --student "$weight" --reconstructor "$W/bev_sru_checkpoint.pt" \
-                --foothold-model "$W/foothold_predictor.ts" --output "$bundle" > "$D/logs/export_$model.log" 2>&1
+                --foothold-model "$W/foothold_predictor.ts" --output "$bundle" > "$run_logs/export_$model.log" 2>&1
         fi
         cmp "$weight" "$bundle"/student_stage2_*.pt
     done
-    run_mj > "$D/logs/mujoco.log" 2>&1
+    if "$P" "$J/mj_protocol.py" "$V"; then
+        echo "Reusing $V/mujoco.csv without running MuJoCo"
+        return 0
+    else
+        status=$?
+        if [[ $status != 2 ]]; then return "$status"; fi
+    fi
+    if [[ -e "$V/mujoco.csv" ]]; then
+        cp -p "$V/mujoco.csv" "$run_logs/incomplete_mujoco.csv"
+    fi
+    run_mj > "$run_logs/mujoco.log" 2>&1
+    "$P" "$J/mj_protocol.py" "$V"
 }
 run_flat_cpu & worker=$!
 echo "CPU export + MuJoCo $worker"
@@ -41,7 +53,7 @@ for suite in stairs sparse flat; do
     for attempt in 1 2; do
         temp=$(mktemp -d "$D/tmp/$suite.XXXXXX")
         "$P" -u "$F/evaluate.py" --suite "$suite" --reps "$reps" --deployment-actuator-emulation --f1 \
-          --headless --device cuda:0 --out "$temp/batch" > "$D/logs/isaac_${suite}_$attempt.log" 2>&1 || echo "See $temp"
+          --headless --device cuda:0 --out "$temp/batch" > "$run_logs/isaac_${suite}_$attempt.log" 2>&1 || echo "See $temp"
         if [[ -s "$temp/batch/meta.json" ]]; then mkdir -p "$D/raw"; mv -T "$temp/batch" "$D/raw/$suite"; break; fi
     done
     test -s "$D/raw/$suite/meta.json"
@@ -55,7 +67,7 @@ for model in "$best" F1_500; do
     if [[ ! -s "$V/$model/onnx_cpu/checks.json" ]]; then
         CUDA_VISIBLE_DEVICES='' "$P" -u "$R/verify_onnx.py" "$V/$model" \
             "${D%/*}/equivariant_substep_delay_3000_3000/evaluation/onnx_cpu" \
-            "$D/F1/stage2_${model#F1_}.pt" > "$D/logs/onnx_$model.log" 2>&1
+            "$D/F1/stage2_${model#F1_}.pt" > "$run_logs/onnx_$model.log" 2>&1
     fi
 done
 for model in "$best" E0; do
@@ -68,7 +80,7 @@ for model in "$best" E0; do
         "$P" -u "$R/evaluate_8m_courses.py" --headless --device cuda:0 --strategy "$model" \
             --checkpoint "$weight" --occlusion 0 --delay-ms 0 --suite full --student --mode elev_support \
             --wys-actor-encoding --num-envs 896 --bev "$W/bev_sru_checkpoint.pt" --output "$file" \
-            > "$D/logs/full_${model}_$attempt.log" 2>&1 || echo "See full course logs"
+            > "$run_logs/full_${model}_$attempt.log" 2>&1 || echo "See full course logs"
     done
     test -s "$file"
 done

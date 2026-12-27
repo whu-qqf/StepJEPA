@@ -5,7 +5,7 @@ import json
 import os
 import sys
 from concurrent.futures import ProcessPoolExecutor
-from itertools import product
+from mj_protocol import CASES
 from pathlib import Path
 import numpy as np
 import flat_mj as f
@@ -29,12 +29,6 @@ SIX = [
     for joint in ("knee", "ankle_pitch", "ankle_roll")
     for side in ("left", "right")
 ]
-SCENES = ["stand"] + [
-    f"{mode}_{speed:.2f}"
-    for mode in ("straight", "stop")
-    for speed in (0.18, 0.30, 0.50, 0.60)
-]
-MODELS = ["E0"] + [f"F1_{i}" for i in range(100, 501, 100)]
 
 
 def run(case):
@@ -208,10 +202,6 @@ if __name__ == "__main__":
         print(run(("E0", "stop_0.50", 14, "shadow")))
     else:
         with ProcessPoolExecutor(max_workers=6) as pool:
-            results = list(
-                pool.map(
-                    run, product(MODELS, SCENES, (0, 4, 6, 8, 14), ("shadow", "strict"))
-                )
-            )
+            results = list(pool.map(run, CASES))
         assert len(results) == 540
         write(V / "mujoco.csv", results)

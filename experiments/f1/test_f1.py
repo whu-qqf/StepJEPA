@@ -94,3 +94,36 @@ def test_single_delay_raw_history_and_reset(monkeypatch):
         if enabled:
             assert torch.equal(t.field_drive.sent[[0, 3]], q[[0, 3]])
             assert torch.equal(t.field_drive.sent[1:3], out[-1][1:3])
+
+
+def test_mujoco_resume_requires_exact_grid_and_hashes(tmp_path):
+    import csv
+    import hashlib
+    import json
+    from mj_protocol import CASES, MODELS, complete
+
+    rows = []
+    for model in MODELS:
+        bundle = tmp_path / model / "sim_bundle"
+        bundle.mkdir(parents=True)
+        (bundle / "actor.ts").write_bytes(model.encode())
+        digest = hashlib.sha256(model.encode()).hexdigest()
+        manifest = {"weights": {"actor.ts": {"sha256": digest}}}
+        (bundle / "manifest.json").write_text(json.dumps(manifest))
+    for model, scene, delay, guard in CASES:
+        digest = hashlib.sha256(model.encode()).hexdigest()
+        rows.append([model, scene, delay, guard, digest, 2, 20])
+
+    def check(data):
+        with (tmp_path / "mujoco.csv").open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow("arm scene delay_ms guard actor_sha dt_ms depth_ms".split())
+            writer.writerows(data)
+        return complete(tmp_path)
+
+    assert not complete(tmp_path)
+    assert len(rows) == 540 and check(rows[::-1])
+    assert not check(rows[:-1])
+    assert not check(rows[:-1] + [rows[0]])
+    rows[0][4] = rows[-1][4]
+    assert not check(rows)
