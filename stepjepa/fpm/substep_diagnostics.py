@@ -2,12 +2,20 @@
 import json
 from pathlib import Path
 import torch
+from fpm.substep_delay import SPEED_LIMITS, request_acceleration_mse
 
 
 class SubstepDiagnostics:
     def __init__(self, env):
         self.env = env
         self.term = env.action_manager.get_term("joint_pos")
+        manager = env.reward_manager
+        self.weights = {k: manager.get_term_cfg(k).weight for k in manager.active_terms}
+        key = "joint_speed_limit_penalty"
+        params = manager.get_term_cfg(key).params if key in self.weights else {}
+        self.limits = params.get("soft_limits", SPEED_LIMITS)
+        self.mode = params.get("mode", "mean")
+        self.feet = self.term._asset.find_bodies(".*ankle_roll.*")[0]
         self.samples = []
         self.previous_moving = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
         self.transition_age = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
@@ -42,10 +50,14 @@ class SubstepDiagnostics:
         self.previous_moving.copy_(moving)
         delta = d["requested_action"] - d["applied_action"]
         first = d["requested_action"] - d["previous_requested_action"]
-        second = first - d["previous_requested_action"] + d["previous_previous_requested_action"]
+        vx = term._asset.data.root_lin_vel_b[:, 0]
+        feet_z = term._asset.data.body_pos_w[:, self.feet, 2]
+        fall = env.termination_manager.get_term("bad_orientation")
         features = torch.stack((d["requested_delay_steps"] * 5, d["effective_delay_steps"] * 5,
             d["actual_action_age_ms"], d["pending_action_count"], delta.square().mean(-1).sqrt(),
-            delta.abs().amax(-1), first.square().mean(-1), second.square().mean(-1)), -1)
+            delta.abs().amax(-1), first.square().mean(-1), request_acceleration_mse(term),
+            vx, (vx-command.command[:, 0]).abs(), fall, env.termination_manager.dones,
+            feet_z.amax(1)-feet_z.amin(1), term.action_history_steps < 3), -1)
         self.episode_over10 |= (d["speed_substeps"].abs() > 10).any((1, 2))
         done = getattr(env.termination_manager, "dones", torch.zeros(env.num_envs, device=env.device, dtype=torch.bool))
         self.completed_episodes[0] += done.sum()
@@ -80,14 +92,34 @@ class SubstepDiagnostics:
                     "p99_rad_s": np.quantile(samples, .99, axis=0).tolist(),
                     "max_rad_s": samples.max(0).tolist(),
                     "exceed_fraction": {str(t): (samples > t).mean(0).tolist() for t in (8, 9, 10, 12)}}
-        limits = np.array([9, 9, 8.5, 8.5, 8.5, 8.5])
-        unweighted = np.maximum(abs_speed - limits, 0) ** 2
+        per_step = (np.maximum(abs_speed - np.asarray(self.limits), 0) ** 2).sum(-1)
+        peak = per_step.max(-1)
+        penalty = per_step.mean(-1)
+        if self.mode == "mean_max":
+            penalty = .5 * penalty + .5 * peak
+        over = (abs_speed > 10).any(-1)
+        ended = int(features[..., 11].sum())
+        falls = int(features[..., 10].sum())
+        abs_reward = np.abs(rewards).sum((0, 1), dtype=np.float64)
+        early = features[..., 13] > 0
+        if "action_acc_l2" in self.weights:
+            acc = rewards[..., self.env.reward_manager.active_terms.index("action_acc_l2")]
+            if np.any(acc[early] != 0):
+                raise RuntimeError("Nonzero action acceleration during history warmup")
         stats = dict(base, joint_names=names, **summarize(abs_speed),
-                     penalty_unweighted=float(unweighted.sum(-1).mean()),
+                     penalty_unweighted=float(penalty.mean()), mode=self.mode, soft_limits=self.limits,
+                     mean_cycle_peak_excess_sq=float(peak.mean()), max_cycle_peak_excess_sq=float(peak.max()),
+                     cumulative_excess_sq_s=float(per_step.sum() * self.env.physics_dt),
+                     any_over10_fraction=float(over.mean()), any_over10_ms=int(over.sum()) * 5,
+                     vx_m_s=float(features[..., 8].mean()), vx_mae_m_s=float(features[..., 9].mean()),
+                     episodes_ended=ended, falls=falls, fall_rate=falls/ended if ended else None,
+                     ankle_height_difference_p95_m=float(np.quantile(features[..., 12], .95)),
+                     history_warmup_frames=int(early.sum()), reward_weights=self.weights,
+                     reward_abs_fractions=dict(zip(self.weights, (abs_reward/max(abs_reward.sum(), 1e-12)).tolist())),
                      longest_over10_ms=d["over10_max_ms"].amax(0).cpu().tolist(),
                      completed_episodes=self.completed_episodes.cpu().tolist(),
                      active_episode_over10_fraction=self.episode_over10.float().mean().item(),
-                     reward_means=dict(zip(self.env.reward_manager.active_terms, rewards.mean((0, 1)).tolist())),
+                     reward_means=dict(zip(self.weights, rewards.mean((0, 1), dtype=np.float64).tolist())),
                      groups={})
         stats["penalty_abs_reward_fraction"] = float(np.abs(rewards[..., self.env.reward_manager.active_terms.index(
             "joint_speed_limit_penalty")]).sum() / max(np.abs(rewards).sum(), 1e-12)) if "joint_speed_limit_penalty" in self.env.reward_manager.active_terms else 0.

@@ -39,6 +39,10 @@ parser.add_argument("--action-delay-max-ms", type=float, default=30.0)
 parser.add_argument("--joint-speed-penalty", action="store_true",
                     help="Enable the six-joint 200 Hz knee/ankle soft speed penalty")
 parser.add_argument("--joint-speed-penalty-weight", type=float, default=-.03)
+parser.add_argument("--joint-speed-soft-limit-knee", type=float, default=9.)
+parser.add_argument("--joint-speed-soft-limit-ankle", type=float, default=8.5)
+parser.add_argument("--joint-speed-penalty-mode", choices=("mean", "mean_max"), default="mean")
+parser.add_argument("--save-interval", type=int, default=500, help="Number of Stage 2 updates per checkpoint")
 parser.add_argument("--action-acc-l2-weight", type=float, default=0.0,
                     help="Optional second action-difference penalty, disabled by default")
 parser.add_argument("--camera-jitter", action="store_true",
@@ -103,6 +107,9 @@ if args.action_delay_max_ms % 5 or not 0 <= args.action_delay_max_ms <= 30:
 if not 0 <= args.action_delay_jitter <= 1:
     parser.error("--action-delay-jitter must be in [0, 1]")
 
+if args.save_interval < 1 or not all(math.isfinite(v) and v > 0 for v in
+                                     (args.joint_speed_soft_limit_knee, args.joint_speed_soft_limit_ankle)):
+    parser.error("Save interval and both soft limits must be positive and finite")
 stage1_iterations = 5 if args.smoke else args.stage1_iterations
 stage2_iterations = 5 if args.smoke else args.stage2_iterations
 ppo_boundary = min(2, stage2_iterations - 1) if args.smoke else args.stage2_restart_after
@@ -443,6 +450,7 @@ def main():
         "joint_speed_penalty": bool(args.joint_speed_penalty),
         "joint_speed_penalty_weight": args.joint_speed_penalty_weight,
         "action_acc_l2_weight": args.action_acc_l2_weight,
+        "save_interval": args.save_interval,
         "mode": args.mode,
         "teacher": str(args.teacher.resolve()),
         "teacher_frozen": True,
@@ -548,14 +556,16 @@ def main():
     if args.joint_speed_penalty:
         from isaaclab.managers import RewardTermCfg
         from fpm.mdp import rewards as reward_fns
+        knee, ankle = args.joint_speed_soft_limit_knee, args.joint_speed_soft_limit_ankle
         cfg.rewards.joint_speed_limit_penalty = RewardTermCfg(
             func=reward_fns.joint_speed_limit_penalty,
             weight=args.joint_speed_penalty_weight,
+            params={"soft_limits": (knee, knee, ankle, ankle, ankle, ankle), "mode": args.joint_speed_penalty_mode},
         )
         config["joint_speed_penalty"] = {
             "enabled": True, "weight": args.joint_speed_penalty_weight,
-            "soft_limits_rad_s": {"knee": 9.0, "ankle_pitch": 8.5, "ankle_roll": 8.5},
-            "aggregation": "mean of four substep sums over six joints",
+            "soft_limits_rad_s": {"knee": knee, "ankle_pitch": ankle, "ankle_roll": ankle},
+            "aggregation": args.joint_speed_penalty_mode,
         }
     if args.action_acc_l2_weight:
         from isaaclab.managers import RewardTermCfg
@@ -583,7 +593,9 @@ def main():
         equivariant_fpm=args.equivariant_fpm,
     )
     try:
-        if args.smoke and args.substep_action_delay:
+        diag = None
+
+        def check_substep_targets():
             term = env.unwrapped.action_manager.get_term("joint_pos")
             jitter = term.cfg.action_delay_jitter
             max_ms = term.cfg.action_delay_max_ms
@@ -597,7 +609,8 @@ def main():
                 }
                 for delay, pattern in patterns.items():
                     env.reset()
-                    term.cfg.action_delay_max_ms = max(delay * 5, max_ms)
+                    if delay > term._max_substeps:
+                        continue
                     term._episode_delay.fill_(delay)
                     term._target_trace.clear()
                     initial_target = term.queue.applied_target.clone()
@@ -607,6 +620,8 @@ def main():
                     for action_index in range(num_actions):
                         action = torch.full((env.num_envs, env.num_actions), .05 * (action_index + 1),
                                             device=env.device)
+                        if diag:
+                            diag.prepare(action)
                         env.step(action)
                         slot = (term.queue.write_slot - 1) % term.queue.capacity
                         targets.append(term.queue.targets[:, slot].clone())
@@ -630,7 +645,10 @@ def main():
                     env.substep_diagnostics.samples.clear()
                     env.substep_diagnostics.completed_episodes.zero_()
                     env.substep_diagnostics.episode_over10.zero_()
-        diag = None
+        # Keep the extra trace resets out of the warm-start alignment sample.
+        trace = args.smoke and args.substep_action_delay
+        if trace and args.phase != "warm_start":
+            check_substep_targets()
         if args.straight_coverage:
             diag = StraightDiagnostics(env.unwrapped, args.output / "straight_diagnostics.jsonl")
             diag.attach(env.unwrapped.termination_manager)
@@ -662,6 +680,8 @@ def main():
                 defaults = dict(substep_action_delay=False, action_delay_profile="orin_v1",
                                 action_delay_jitter=.10, action_delay_max_ms=30.,
                                 joint_speed_penalty=False, joint_speed_penalty_weight=-.03,
+                                joint_speed_soft_limit_knee=9., joint_speed_soft_limit_ankle=8.5,
+                                joint_speed_penalty_mode="mean",
                                 action_acc_l2_weight=0.)
                 for key, default in defaults.items():
                     if saved.get(key, default) != getattr(args, key):
@@ -877,6 +897,7 @@ def main():
                 metrics.update(symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device))
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
             row = {"stage": 2, "iteration": iteration, **metrics,
+                   "takeover_fraction": 0.0,
                    "mean_reward": data["mean_reward"], "mean_ep_len": mean_len,
                    "action_std": policy.log_std.exp().mean().item(),
                    "iteration_seconds": time.monotonic() - iteration_started,
@@ -890,16 +911,21 @@ def main():
             if getattr(env, "substep_diagnostics", None) is not None and (
                     iteration == start_iteration + 1 or iteration % 10 == 0 or iteration == stop_iteration):
                 env.substep_diagnostics.flush(row["stage"], iteration, args.output)
-            if iteration % 500 == 0 or iteration == stop_iteration:
-                name = "stage2_final.pt" if iteration == stage2_iterations else f"stage2_{iteration}.pt"
+            if iteration % args.save_interval == 0 or (iteration == stop_iteration and iteration < stage2_iterations):
+                name = f"stage2_{iteration}.pt"
                 save_checkpoint(policy, obs, stage=2, iteration=iteration, name=name)
                 print(f"[CHECKPOINT] saved {name}", flush=True)
+            if iteration == stage2_iterations:
+                save_checkpoint(policy, obs, stage=2, iteration=iteration, name="stage2_final.pt")
+                print("[CHECKPOINT] saved stage2_final.pt", flush=True)
             if iteration == start_iteration + 1 or iteration % 10 == 0 or iteration == stop_iteration:
                 if diag:
                     diag.flush(row["stage"], iteration)
                 print(row, flush=True)
 
         log_stream.close()
+        if trace and args.phase == "warm_start":
+            check_substep_targets()
     finally:
         env.close()
 
@@ -918,6 +944,9 @@ def save_checkpoint(policy, obs, *, stage, iteration, name):
                  "action_delay_max_ms": args.action_delay_max_ms,
                  "joint_speed_penalty": bool(args.joint_speed_penalty),
                  "joint_speed_penalty_weight": args.joint_speed_penalty_weight,
+                 "joint_speed_soft_limit_knee": args.joint_speed_soft_limit_knee,
+                 "joint_speed_soft_limit_ankle": args.joint_speed_soft_limit_ankle,
+                 "joint_speed_penalty_mode": args.joint_speed_penalty_mode,
                  "action_acc_l2_weight": args.action_acc_l2_weight,
                  "actor_encoding": ACTOR_ENCODING, "stage": stage, "iteration": iteration,
                 "mode": args.mode, "critic_dim": obs["critic"].shape[-1]}, temporary)

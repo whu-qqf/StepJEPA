@@ -28,6 +28,7 @@ class DelayedJointPositionAction(JointPositionAction):
         self.requested_delay_steps = torch.zeros_like(self._episode_delay)
         self.effective_delay_steps = torch.zeros_like(self._episode_delay)
         self.requested_action = torch.zeros_like(self.raw_actions)
+        self.action_history_steps = torch.zeros_like(self._episode_delay)
         self.previous_requested_action = torch.zeros_like(self.raw_actions)
         self.previous_previous_requested_action = torch.zeros_like(self.raw_actions)
         self.applied_action = torch.zeros_like(self.raw_actions)
@@ -51,6 +52,7 @@ class DelayedJointPositionAction(JointPositionAction):
         self.previous_applied_action.copy_(self.applied_action)
         super().process_actions(actions)
         self.requested_action.copy_(self.raw_actions)
+        self.action_history_steps.add_(1)
         if self.cfg.substep_action_delay:
             jitter = torch.rand(self.num_envs, device=self.device) < self.cfg.action_delay_jitter
             direction = torch.randint(0, 2, (self.num_envs,), device=self.device) * 2 - 1
@@ -94,6 +96,7 @@ class DelayedJointPositionAction(JointPositionAction):
             self._episode_delay[ids] = delay
             self.requested_delay_steps[ids] = delay
         self.effective_delay_steps[ids] = 0
+        self.action_history_steps[ids] = 0
         for value in (self.requested_action, self.previous_requested_action,
                       self.previous_previous_requested_action, self.applied_action, self.previous_applied_action):
             value[ids] = 0

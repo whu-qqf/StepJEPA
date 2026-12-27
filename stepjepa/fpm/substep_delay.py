@@ -5,9 +5,21 @@ ORIN_V1 = (.05, .55, .30, .07, .03, 0., 0.)
 SPEED_LIMITS = (9., 9., 8.5, 8.5, 8.5, 8.5)
 
 
-def speed_limit_penalty(samples):
-    excess = (samples.abs() - samples.new_tensor(SPEED_LIMITS)).clamp_min(0).square()
-    return excess.reshape(*excess.shape[:-1], 3, 2).sum(-1).sum(-1).mean(-1)
+def speed_limit_penalty(samples, soft_limits=SPEED_LIMITS, mode="mean"):
+    """Sum mirrored pairs first, then aggregate the per-substep six-axis sums."""
+    excess = torch.relu(samples.abs() - samples.new_tensor(soft_limits)).square()
+    per_step = excess.unflatten(-1, (3, 2)).sum(-1).sum(-1)
+    mean = per_step.mean(-1)
+    if mode == "mean":
+        return mean
+    if mode == "mean_max":
+        return .5 * mean + .5 * per_step.amax(-1)
+    raise ValueError(f"Unknown joint speed penalty mode: {mode}")
+
+
+def request_acceleration_mse(term):
+    delta = term.requested_action - 2 * term.previous_requested_action + term.previous_previous_requested_action
+    return torch.where(term.action_history_steps >= 3, delta.square().mean(1), 0.)
 
 
 class DelayedTargetQueue:
