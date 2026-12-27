@@ -82,6 +82,7 @@ def run(env, rows, doc):
     torch.testing.assert_close(t._offset, asset.data.default_joint_pos, rtol=0, atol=0)
     models = {"E0": CK}
     if args.f1:
+        print("paired BEV BF16", env.bev_bf16)
         models.update(
             {f"F1_{i}": D / "F1" / f"stage2_{i}.pt" for i in range(100, 501, 100)}
         )
@@ -112,6 +113,8 @@ def run(env, rows, doc):
     for key, x in (
         ("q", asset.data.joint_pos),
         ("root", asset.data.root_state_w),
+        ("state", env.states[-1]),
+        ("coarse", env.closed_loop_coarse[-1]),
         ("obs", obs["student"]),
     ):
         block = x.reshape(len(models), groups, variants, args.reps, -1)

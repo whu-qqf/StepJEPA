@@ -52,7 +52,8 @@ for suite in stairs sparse flat; do
     nvidia-smi -i "$CUDA_VISIBLE_DEVICES" --query-gpu=uuid,memory.free,utilization.gpu --format=csv
     for attempt in 1 2; do
         temp=$(mktemp -d "$D/tmp/$suite.XXXXXX")
-        "$P" -u "$F/evaluate.py" --suite "$suite" --reps "$reps" --deployment-actuator-emulation --f1 \
+        # Avoid BEV autocast rounding across differently sized inference batches.
+        WYS_BEV_BF16=0 "$P" -u "$F/evaluate.py" --suite "$suite" --reps "$reps" --deployment-actuator-emulation --f1 \
           --headless --device cuda:0 --out "$temp/batch" > "$run_logs/isaac_${suite}_$attempt.log" 2>&1 || echo "See $temp"
         if [[ -s "$temp/batch/meta.json" ]]; then mkdir -p "$D/raw"; mv -T "$temp/batch" "$D/raw/$suite"; break; fi
     done
