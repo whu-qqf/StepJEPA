@@ -5,6 +5,7 @@ flock -n 9
 test ! -e E0
 test ! -e EV2
 grep -q '^smoke PASS' logs/check_smoke.log
+git -C "$S" rev-parse HEAD > logs/commit.txt
 echo $$ > logs/queue.pid
 date
 bash "$D/bin/train.sh" E0 train > logs/train_E0.log 2>&1 & a=$!

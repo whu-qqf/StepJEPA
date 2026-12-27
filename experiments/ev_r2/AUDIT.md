@@ -54,3 +54,24 @@ Use source as the worktree under e_plus_r2_300 and link bin to source/experiment
 Create logs, evaluation, tmp/E0 and tmp/EV2. Run bash bin/smoke.sh MODEL
 for E0 and EV2 with stdout/stderr in logs/smoke_MODEL.log. Source bin/env.sh,
 run "$P" bin/check.py smoke > logs/check_smoke.log and bash bin/launch.sh.
+
+## Evaluation and handoff
+
+The queue waits for both successful exits, checks all six interval checkpoints
+and both final models, then runs bin/evaluate.sh. Flat trials run 64 environments
+per speed. The special suite runs 1024 environments with 20 cm lip-to-lip gaps,
+and the full R1 geometry runs 896 environments for four episodes each.
+All four models use seed 611 and identical grids. Flat and full suites run
+at 0/15 ms, the four special courses at 0/5/10/15 ms. Commands are open-loop
+on flat and target-tracking on the routes. All suites use zero occlusion.
+
+Only experiment-ev-r2 receives automatic uploads. Fetch that branch and
+run `sha256sum -c SHA256SUMS` inside `stepjepa/weights/e_plus_r2_300`.
+The E0 and EV2 folders contain stage2_final.pt, config.json, sim_bundle/
+and onnx_cpu/. The latter includes CPU FP32 opset 17 models and checks.json.
+Actor takes raw [1,299], FPM takes [1,70], and BEV-SRU takes
+[1,8,2,21,23] and [1,8,99]. The sensor replay compares module outputs
+on matched inputs using TorchScript feedback. The actor and FPM have exact
+mirror checks. The BEV reconstructor has no structural mirror constraint.
+The final report commit includes each trial summary, a CSV and report.md.
+Server-side MuJoCo safety-chain testing is separate.
