@@ -92,7 +92,7 @@ CHANNELS = (
     "x y yaw vx command pos_clip rate_clip effort_clip pd_fault position speed torque tilt gyro "
     "latched blocked drop hard speed_joint peak_tau valid fall goal delay age_ms "
     "toe_x_l toe_x_r clear_l clear_r hit_l face_l hit_r face_r "
-    "height_mae height_mae_clip rate_lk rate_rk"
+    "height_mae height_mae_clip rate_lk rate_rk torso_gyro_xy"
 ).split()
 
 
@@ -102,6 +102,7 @@ class Recorder:
         self.u = u = env.unwrapped
         self.term = t = env.substep_diagnostics.term
         self.asset = u.scene["robot"]
+        self.torso = self.asset.body_names.index("torso_link")
         self.data = self.asset.data
         self.rows = rows
         self.contact = Riser(u, rows) if contact else None
@@ -258,6 +259,7 @@ class Recorder:
                 self.height[:, None],
                 self.height_clip[:, None],
                 drive.rate_hit[:, 9:11],
+                d.body_ang_vel_w[:, self.torso, :2].norm(dim=-1, keepdim=True),
             ),
             1,
         )
@@ -274,6 +276,7 @@ class Recorder:
         assert self.idx == self.ticks
         errors = self.term.queue.reset_queue_errors.sum().item()
         meta = dict(
+            labels=getattr(self, "labels", None),
             rows=self.rows,
             names=self.asset.joint_names,
             channels=CHANNELS,

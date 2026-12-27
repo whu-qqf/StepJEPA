@@ -60,7 +60,9 @@ def summarize(folder, tables):
     for i, (scene, arm, delay, strict, rep) in enumerate(meta["rows"]):
         groups[
             scene,
-            "ABCDE"[arm],
+            meta["labels"][i * len(meta["labels"]) // len(meta["rows"])]
+            if meta.get("labels")
+            else "ABCDE"[arm],
             delay * 5 if delay >= 0 else "orin",
             ("shadow", "strict")[strict],
         ].append(i)
@@ -251,6 +253,19 @@ def summarize(folder, tables):
                 approach_speed=int(fast[phase == "approach"].any()),
                 stair_speed=int(fast[phase == "stairs"].any()),
             )
+            if meta.get("labels"):
+                row.update(
+                    start_ankle=int((v[400:600, SIX[2:]] > 10).any()),
+                    knee_after_hit=int(
+                        contact is not None and (v[contact + 1 :, 9:11] > 10).any()
+                    ),
+                    torso_stop_rms=float(
+                        np.sqrt(np.mean(d["torso_gyro_xy"][2400:] ** 2))
+                    )
+                    if stop
+                    else np.nan,
+                    **{names[j] + "_peak": v[:, j].max() for j in SIX},
+                )
             if up:
                 for side in ("l", "r"):
                     face = d["face_" + side]

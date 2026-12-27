@@ -34,6 +34,8 @@ parser.add_argument("--action-delay-steps", type=int, default=0,
 parser.add_argument("--substep-action-delay", action="store_true",
                     help="Enable GPU-vectorized 200 Hz action delay randomization")
 parser.add_argument("--deployment-actuator-emulation", action="store_true")
+parser.add_argument("--seed", type=int, default=411)
+parser.add_argument("--field-plant-pd", action="store_true", help="F1 WYS nominal field gains and shadow telemetry")
 parser.add_argument("--field-profile", default="")
 parser.add_argument("--field-position", action=argparse.BooleanOptionalAction, default=True)
 parser.add_argument("--field-rate", action=argparse.BooleanOptionalAction, default=True)
@@ -118,6 +120,9 @@ if args.save_interval < 1 or not all(math.isfinite(v) and v > 0 for v in
     parser.error("Save interval and both soft limits must be positive and finite")
 if args.deployment_actuator_emulation and (args.mode != "elev_support" or not args.field_profile):
     parser.error("Deployment emulation requires elev_support and --field-profile")
+if args.field_plant_pd and not (args.deployment_actuator_emulation and args.straight_coverage and
+                                args.equivariant_fpm and args.task == "FPM-G1-WYS-DR-v0"):
+    parser.error("F1 requires the WYS DR task with field emulation, coverage and equivariant FPM")
 field_options = dict(deployment_actuator_emulation=args.deployment_actuator_emulation,
                      field_position=args.field_position, field_rate=args.field_rate,
                      field_envelope=args.field_envelope, field_effort=args.field_effort)
@@ -383,7 +388,7 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
 
 def main():
     torch.set_num_threads(4)
-    seed = 411
+    seed = args.seed
     torch.manual_seed(seed)
     cfg = load_cfg_from_registry(TASK, "env_cfg_entry_point")
     agent = load_cfg_from_registry(TASK, "rsl_rl_cfg_entry_point")
@@ -450,7 +455,7 @@ def main():
     config_path = args.output / "config.json"
     config = {
         "task": TASK,
-        **field_options,
+        "field_plant_pd": args.field_plant_pd, **field_options,
         "field_profile": args.field_profile,
         "actor_encoding": ACTOR_ENCODING,
         "equivariant_actor": bool(args.equivariant_actor),
@@ -589,6 +594,9 @@ def main():
     if not config_path.exists():
         config_path.write_text(json.dumps(config, indent=2) + "\n")
 
+    if args.field_plant_pd:
+        from fpm.f1_diagnostics import nominal_gains, check_plant, Shadow
+        nominal_gains(cfg.scene.robot.actuators, args.field_profile)
     env, teacher, _ = make_env_and_policy(
         TASK, cfg, agent, str(args.teacher), args.device,
         bev_checkpoint=str(args.reconstructor) if args.mode != "depth8_only" else None,
@@ -607,6 +615,8 @@ def main():
         equivariant_fpm=args.equivariant_fpm,
     )
     try:
+        if args.field_plant_pd:
+            check_plant(env)
         diag = None
 
         def check_substep_targets():
@@ -702,7 +712,7 @@ def main():
                                 joint_speed_penalty_mode="mean",
                                 action_acc_l2_weight=0.)
                 defaults.update(deployment_actuator_emulation=False, field_position=True, field_rate=True,
-                                field_envelope=False, field_effort=True)
+                                field_envelope=False, field_effort=True, field_plant_pd=False)
                 for key, default in defaults.items():
                     if saved.get(key, default) != getattr(args, key):
                         raise ValueError(f"Resume configuration mismatch for {key}")
@@ -900,7 +910,9 @@ def main():
             log_stream.write(json.dumps(initial, allow_nan=False) + "\n")
             log_stream.flush()
             print(initial, flush=True)
+        shadow = Shadow(env, teacher, optimizer) if args.field_plant_pd else None
         for iteration in range(start_iteration + 1, stop_iteration + 1):
+            log_field = shadow is not None and (iteration <= 20 or iteration % 10 == 0 or iteration == stop_iteration)
             iteration_started = time.monotonic()
             data = rollout(stage=2)
             returns, advantages = compute_gae(data["reward"], data["done"], data["values"], data["last_value"])
@@ -913,7 +925,7 @@ def main():
                                     bc_sample_weights=(args.stage2_flat_bc_weight * flat("flat_env").float() +
                                                        2.0 * (~flat("flat_env")).float())
                                     if args.lowspeed_straight_rewards else None)
-            if probe and (iteration % 50 == 0 or iteration == stop_iteration or (args.equivariant_actor and iteration == 10)):
+            if probe and (log_field or iteration % 50 == 0 or iteration == stop_iteration or (args.equivariant_actor and iteration == 10)):
                 metrics.update(symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device))
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
             row = {"stage": 2, "iteration": iteration, **metrics,
@@ -929,8 +941,12 @@ def main():
             log_stream.write(json.dumps(row) + "\n")
             log_stream.flush()
             if getattr(env, "substep_diagnostics", None) is not None and (
-                    iteration == start_iteration + 1 or iteration % 10 == 0 or iteration == stop_iteration):
+                    log_field or iteration == start_iteration + 1 or iteration % 10 == 0 or iteration == stop_iteration):
                 env.substep_diagnostics.flush(row["stage"], iteration, args.output)
+            if log_field:
+                shadow.flush(row, args.output)
+                if iteration in (20, stop_iteration):
+                    shadow.verify(iteration)
             if iteration % args.save_interval == 0 or (iteration == stop_iteration and iteration < stage2_iterations):
                 name = f"stage2_{iteration}.pt"
                 save_checkpoint(policy, obs, stage=2, iteration=iteration, name=name)
@@ -943,6 +959,8 @@ def main():
                     diag.flush(row["stage"], iteration)
                 print(row, flush=True)
 
+        if shadow is not None:
+            shadow.close()
         log_stream.close()
         if trace and args.phase == "warm_start":
             check_substep_targets()
@@ -955,7 +973,7 @@ def save_checkpoint(policy, obs, *, stage, iteration, name):
         raise RuntimeError(f"Refusing to save a checkpoint with non-finite parameters at iteration {iteration}")
     path = args.output / name
     temporary = path.with_suffix(".tmp")
-    torch.save({**field_options, "model": policy.state_dict(), "equivariant_actor": bool(args.equivariant_actor),
+    torch.save({"field_plant_pd": args.field_plant_pd, **field_options, "model": policy.state_dict(), "equivariant_actor": bool(args.equivariant_actor),
                  "equivariant_fpm": bool(args.equivariant_fpm),
                  "joint_limit_rewards": bool(args.joint_limit_rewards),
                  "substep_action_delay": bool(args.substep_action_delay),

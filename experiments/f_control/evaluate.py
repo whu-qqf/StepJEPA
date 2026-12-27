@@ -12,6 +12,11 @@ parser = argparse.ArgumentParser()
 parser.add_argument(
     "--suite", choices=("probe", "stairs", "sparse", "flat"), required=True
 )
+parser.add_argument(
+    "--f1",
+    action="store_true",
+    help="Evaluate all six checkpoints on identical full E control chains",
+)
 parser.add_argument("--reps", type=int, required=True)
 parser.add_argument(
     "--deployment-actuator-emulation", action="store_true", required=True
@@ -75,9 +80,18 @@ def run(env, rows, doc):
     obs, _ = env.reset()
     env.depth_term._num_delayed_frames.fill_(1)
     torch.testing.assert_close(t._offset, asset.data.default_joint_pos, rtol=0, atol=0)
-    student = load_guidewalk_student("elev_support", CK, obs, 29, u.device)
+    models = {"E0": CK}
+    if args.f1:
+        models.update(
+            {f"F1_{i}": D / "F1" / f"stage2_{i}.pt" for i in range(100, 501, 100)}
+        )
+    students = [
+        load_guidewalk_student("elev_support", ck, obs, 29, u.device) for ck in models
+    ]
     steps = dict(flat=800, stairs=600, sparse=1600, probe=350)[args.suite]
     rec = Recorder(env, rows, args.out, steps, args.suite in ("stairs", "probe"))
+    if args.f1:
+        rec.labels = list(models)
     env.field_scan = rec.scan
     fixed = torch.tensor([r[2] for r in rows], device=u.device)
     # One random Orin main-delay draw per episode. Paired across protections.
@@ -92,19 +106,25 @@ def run(env, rows, doc):
         .expand(-1, -1, 2, -1)
         .reshape(steps, -1)
     )
-    groups = len(rows) // (52 * args.reps)
+    variants = 10 if args.f1 else 52
+    groups = len(rows) // (len(models) * variants * args.reps)
     for key, x in (
         ("q", asset.data.joint_pos),
         ("root", asset.data.root_state_w),
         ("obs", obs["student"]),
     ):
-        block = x.reshape(groups, 52, args.reps, -1)
-        diff = (block - block[:, :1]).abs().amax().item()
+        block = x.reshape(len(models), groups, variants, args.reps, -1)
+        diff = (block - block[:1, :, :1]).abs().amax().item()
         print("initial pair delta", key, diff)
         assert diff < 1e-5
     for step in range(steps):
         t._episode_delay.copy_(torch.where(fixed < 0, random[step], fixed))
-        a = student.act_inference(obs)
+        a = torch.cat(
+            [
+                student.act_inference({"student": batch})
+                for student, batch in zip(students, obs["student"].chunk(len(models)))
+            ]
+        )
         obs, _, done, _ = env.step(a)
         rec.active &= ~done.reshape(-1).bool()
         if step % 100 == 0 or step == steps - 1:
@@ -136,6 +156,12 @@ def main():
     )
     args.out.mkdir(exist_ok=False, parents=True)
     rows = schedule(args.suite, args.reps)
+    if args.f1:
+        rows = [
+            r
+            for r in rows
+            if r[1] == 4 and r[2] >= 0 and r[0] not in ("up110", "up130")
+        ] * 6
     task = "FPM-G1-Play-v0"
     cfg = load_cfg_from_registry(task, "env_cfg_entry_point")
     agent = load_cfg_from_registry(task, "rsl_rl_cfg_entry_point")
