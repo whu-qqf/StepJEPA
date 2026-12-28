@@ -1,0 +1,351 @@
+{
+  "strategy": "BF-B-BC0_600",
+  "occlusion_percent": 50,
+  "seed": 611,
+  "episodes_per_terrain": 256,
+  "difficulty_rows": {
+    "pyramid_stairs": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "pyramid_stairs_inv": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "boxes": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "random_rough": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "hf_pyramid_slope": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "hf_pyramid_slope_inv": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "stepping_stones": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "pallets": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "wave": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "discrete_obstacles": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "random_uniform": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "concentric_gaps": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "flat": [
+      0.25,
+      0.41666666666666663,
+      0.5833333333333333,
+      0.75
+    ],
+    "narrow_stepping_stones": [
+      0.0,
+      0.21666666666666667,
+      0.43333333333333335,
+      0.65
+    ]
+  },
+  "terrain_section_m": {
+    "pyramid_stairs": [
+      -4.0,
+      4.0
+    ],
+    "pyramid_stairs_inv": [
+      -4.0,
+      4.0
+    ],
+    "boxes": [
+      -4.0,
+      4.0
+    ],
+    "random_rough": [
+      -4.0,
+      4.0
+    ],
+    "hf_pyramid_slope": [
+      -4.0,
+      4.0
+    ],
+    "hf_pyramid_slope_inv": [
+      -4.0,
+      4.0
+    ],
+    "stepping_stones": [
+      -4.0,
+      4.0
+    ],
+    "pallets": [
+      -4.0,
+      4.0
+    ],
+    "wave": [
+      -4.0,
+      4.0
+    ],
+    "discrete_obstacles": [
+      -4.0,
+      4.0
+    ],
+    "random_uniform": [
+      -4.0,
+      4.0
+    ],
+    "concentric_gaps": [
+      -4.0,
+      4.0
+    ],
+    "flat": [
+      -4.0,
+      4.0
+    ],
+    "narrow_stepping_stones": [
+      -2.25,
+      2.25
+    ]
+  },
+  "start_goal_x_m": {
+    "pyramid_stairs": [
+      -4.9,
+      4.9
+    ],
+    "pyramid_stairs_inv": [
+      -4.9,
+      4.9
+    ],
+    "boxes": [
+      -4.9,
+      4.9
+    ],
+    "random_rough": [
+      -4.9,
+      4.9
+    ],
+    "hf_pyramid_slope": [
+      -4.9,
+      4.9
+    ],
+    "hf_pyramid_slope_inv": [
+      -4.9,
+      4.9
+    ],
+    "stepping_stones": [
+      -4.9,
+      4.9
+    ],
+    "pallets": [
+      -4.9,
+      4.9
+    ],
+    "wave": [
+      -4.9,
+      4.9
+    ],
+    "discrete_obstacles": [
+      -4.9,
+      4.9
+    ],
+    "random_uniform": [
+      -4.9,
+      4.9
+    ],
+    "concentric_gaps": [
+      -4.9,
+      4.9
+    ],
+    "flat": [
+      -4.9,
+      4.9
+    ],
+    "narrow_stepping_stones": [
+      -2.9,
+      2.9
+    ]
+  },
+  "goal_radius_m": 0.4,
+  "sample_footprint": true,
+  "route_command": {
+    "class": "RouteVelocityCommand",
+    "v_x_max_m_s": 0.6,
+    "v_y_m_s": 0.0,
+    "yaw_rate_range_rad_s": [
+      -1.0,
+      1.0
+    ]
+  },
+  "episode_length_s": 120.0,
+  "early_fall_exclusion_s": 0.0,
+  "statistics": {
+    "pyramid_stairs": {
+      "success": 78,
+      "fall": 6,
+      "stalled": 172,
+      "total": 256,
+      "mean_progress_m": 4.67349564936012
+    },
+    "pyramid_stairs_inv": {
+      "success": 81,
+      "fall": 9,
+      "stalled": 166,
+      "total": 256,
+      "mean_progress_m": 7.136257190257311
+    },
+    "boxes": {
+      "success": 253,
+      "fall": 1,
+      "stalled": 2,
+      "total": 256,
+      "mean_progress_m": 9.36290786229074
+    },
+    "random_rough": {
+      "success": 256,
+      "fall": 0,
+      "stalled": 0,
+      "total": 256,
+      "mean_progress_m": 9.402946069836617
+    },
+    "hf_pyramid_slope": {
+      "success": 255,
+      "fall": 0,
+      "stalled": 1,
+      "total": 256,
+      "mean_progress_m": 9.388877274468541
+    },
+    "hf_pyramid_slope_inv": {
+      "success": 255,
+      "fall": 0,
+      "stalled": 1,
+      "total": 256,
+      "mean_progress_m": 9.37589074112475
+    },
+    "stepping_stones": {
+      "success": 124,
+      "fall": 132,
+      "stalled": 0,
+      "total": 256,
+      "mean_progress_m": 6.4760084990412
+    },
+    "pallets": {
+      "success": 101,
+      "fall": 155,
+      "stalled": 0,
+      "total": 256,
+      "mean_progress_m": 5.632160738110542
+    },
+    "wave": {
+      "success": 252,
+      "fall": 1,
+      "stalled": 3,
+      "total": 256,
+      "mean_progress_m": 9.413184944540262
+    },
+    "discrete_obstacles": {
+      "success": 256,
+      "fall": 0,
+      "stalled": 0,
+      "total": 256,
+      "mean_progress_m": 9.397184137254953
+    },
+    "random_uniform": {
+      "success": 256,
+      "fall": 0,
+      "stalled": 0,
+      "total": 256,
+      "mean_progress_m": 9.40991384908557
+    },
+    "concentric_gaps": {
+      "success": 17,
+      "fall": 239,
+      "stalled": 0,
+      "total": 256,
+      "mean_progress_m": 3.5555908856913447
+    },
+    "flat": {
+      "success": 256,
+      "fall": 0,
+      "stalled": 0,
+      "total": 256,
+      "mean_progress_m": 9.396227806806564
+    },
+    "narrow_stepping_stones": {
+      "success": 123,
+      "fall": 133,
+      "stalled": 0,
+      "total": 256,
+      "mean_progress_m": 3.752404570579529
+    }
+  },
+  "groups": {
+    "Continuous (6)": {
+      "success": 1530,
+      "fall": 1,
+      "stalled": 5,
+      "total": 1536,
+      "mean_progress_m": 9.397840114310384
+    },
+    "Stepped (4)": {
+      "success": 668,
+      "fall": 16,
+      "stalled": 340,
+      "total": 1024,
+      "mean_progress_m": 7.642461209790781
+    },
+    "Sparse (4)": {
+      "success": 365,
+      "fall": 659,
+      "stalled": 0,
+      "total": 1024,
+      "mean_progress_m": 4.854041173355654
+    },
+    "All (14)": {
+      "success": 2563,
+      "fall": 676,
+      "stalled": 345,
+      "total": 3584,
+      "mean_progress_m": 7.598075015603432
+    }
+  }
+}

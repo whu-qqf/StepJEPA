@@ -1,0 +1,21 @@
+{
+  "torchscript": {
+    "max_python_error": 0.0,
+    "max_mirror_error": 0.0
+  },
+  "actor": {
+    "samples": 32,
+    "max_ort_error": 1.4543533325195312e-05,
+    "max_mirror_error": 0.0,
+    "sensor_frames": 400,
+    "sensor_max": 2.384185791015625e-06,
+    "sensor_mirror_max": 0.0
+  },
+  "bev_sru": {
+    "samples": 32,
+    "max_ort_error": 3.3974647521972656e-06,
+    "max_mirror_error": null,
+    "sensor_frames": 400,
+    "sensor_max": 2.0265579223632812e-06
+  }
+}

@@ -1,0 +1,5 @@
+PhysX 1.781219480245788e-08
+smoke2 5 MAE_cm 4.248 {'bc_term_flat': 0.0007802388747222722, 'bc_term_complex': 0.07767328023910522, 'approx_kl': 0.02532825544476509, 'iteration_seconds': 3.8749444963410498, 'mean_reward': 0.03253361135721207, 'action_std': 0.1500324487686157}
+PhysX 1.828225867916977e-08
+smoke0 5 MAE_cm 4.248 {'bc_term_flat': 0.0007776536629535257, 'bc_term_complex': 0.0, 'approx_kl': 0.024563534557819365, 'iteration_seconds': 3.6924313658848407, 'mean_reward': 0.03378393612802029, 'action_std': 0.15000936686992644}
+PAIR PASS 5

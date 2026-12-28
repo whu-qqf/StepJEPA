@@ -1,0 +1,7 @@
+model,module,frames,max_error,mirror
+BF-B-BC2_600,actor,400,2.38e-06,0.0
+BF-B-BC2_600,bev_sru,400,1.37e-06,—
+BF-B-BC0_400,actor,400,2.38e-06,0.0
+BF-B-BC0_400,bev_sru,400,2.03e-06,—
+BF-B-BC0_600,actor,400,2.86e-06,0.0
+BF-B-BC0_600,bev_sru,400,2.03e-06,—
