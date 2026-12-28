@@ -190,3 +190,4 @@ def test_idle_filter():
         "2, idle, 10, 42000, 0",
     ]
     assert eligible(rows) == ["idle"]
+    assert set(eligible(rows, shared=True)) == {"idle", "busy", "loaded"}

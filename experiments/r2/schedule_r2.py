@@ -19,13 +19,15 @@ def save(name, value):
     (L / name).write_text(str(value) + "\n")
 
 
-def eligible(rows):
+def eligible(rows, shared=False):
     cards = []
     for row in csv.reader(rows):
         index, uuid, used, free, load = map(str.strip, row)
         if uuid == BAN or int(index) not in range(5):
             continue
-        if int(used) < 1024 and int(free) >= 20000 and int(load) <= 5:
+        if (shared and int(free) >= 13000) or (
+            int(used) < 1024 and int(free) >= 20000 and int(load) <= 5
+        ):
             cards.append((int(free), uuid))
     return [u for _, u in sorted(cards, reverse=True)]
 
@@ -40,7 +42,9 @@ def idle(excluded):
         text=True,
     ).splitlines()
     save("gpu_sample.txt", "\n".join(rows))
-    cards = [u for u in eligible(rows) if u not in excluded]
+    cards = [
+        u for u in eligible(rows, shared="--shared" in sys.argv) if u not in excluded
+    ]
     if cards:
         time.sleep(4)
         fresh = subprocess.check_output(
@@ -51,7 +55,9 @@ def idle(excluded):
             ],
             text=True,
         ).splitlines()
-        cards = [u for u in cards if u in eligible(fresh)]
+        cards = [
+            u for u in cards if u in eligible(fresh, shared="--shared" in sys.argv)
+        ]
     return cards
 
 
@@ -137,7 +143,7 @@ def main():
     ).read_text().strip() == "0":
         pending.remove("smoke")
     active = {}
-    log("Waiting for idle UUIDs", pending, rev)
+    log("Selecting GPU UUIDs", pending, rev)
     while pending or active:
         for job, (proc, gpu) in list(active.items()):
             if proc.poll() is None:
@@ -160,7 +166,7 @@ def main():
         if pending or active:
             time.sleep(45 if not active else 15)
     assert (L / "probe.pass").exists()
-    log("Preflight complete. Waiting for two idle devices")
+    log("Preflight complete. Selecting two devices")
     while len(cards := idle(set())) < 2:
         time.sleep(60)
     assert revision() == rev
