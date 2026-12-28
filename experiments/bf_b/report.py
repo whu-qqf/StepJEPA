@@ -1,0 +1,285 @@
+"""Matched B-chain metrics on valid 5 ms ticks; reuse historical F1 episode definitions."""
+
+import json, sys
+from pathlib import Path
+from collections import defaultdict
+import numpy as np
+from summarize import summarize, write
+
+D = Path(__file__).resolve().parents[3]
+preview = "--preview" in sys.argv
+V = D / ("tmp/review" if preview else "evaluation")
+V.mkdir(exist_ok=True)
+tables = defaultdict(list)
+pools = defaultdict(list)
+durations = defaultdict(list)
+
+
+def percentile(x, p=50):
+    return float(np.percentile(x, p)) if len(x) else np.nan
+
+
+def process(folder):
+    meta = json.loads((folder / "meta.json").read_text())
+    start = len(tables["episodes"])
+    summarize(folder, tables)
+    rows = tables["episodes"][start:]
+    assert len(rows) == len(meta["rows"])
+    traces = np.load(folder / "trace.npy", mmap_mode="r")
+    dq = np.load(folder / "dq.npy", mmap_mode="r")
+    for i, row in enumerate(rows):
+        scene, _, delay, strict, rep = meta["rows"][i]
+        arm = meta["labels"][i * len(meta["labels"]) // len(rows)]
+        guard = ("shadow", "strict")[strict]
+        key = dict(scene=scene, arm=arm, delay_ms=5 * delay, guard=guard, rep=rep)
+        assert all(row[k] == v for k, v in key.items()) and row["rate_clip"] == 0
+        n = row["ticks"]
+        d = dict(zip(meta["channels"], traces[i, :n].T))
+        row.update(
+            impulse_Ns=float((d["impulse_l"] + d["impulse_r"]).sum())
+            if scene == "up120"
+            else np.nan,
+            support_points=d["support_points"].sum(),
+            stance_points=d["stance_points"].sum(),
+        )
+        row["sole_fraction"] = (
+            row["support_points"] / row["stance_points"]
+            if row["stance_points"]
+            else np.nan
+        )
+        for joint, ids in [("knee", [9, 10]), ("pitch", [13, 14]), ("roll", [17, 18])]:
+            v = abs(dq[i, :n][:, ids])
+            for scope in ["all", "up120"] if scene == "up120" else ["all"]:
+                pools[arm, guard, scope, joint].append(v)
+            for side, x in zip(("left", "right"), v.T):
+                edges = np.flatnonzero(np.diff(np.r_[False, x > 10, False]))
+                for a, b in edges.reshape(-1, 2):
+                    ms = int(b - a) * 5
+                    tables["overspeed"].append(
+                        dict(
+                            **key,
+                            joint=joint,
+                            side=side,
+                            first_ms=(a + 1) * 5,
+                            duration_ms=ms,
+                            peak=x[a:b].max(),
+                        )
+                    )
+                    durations[arm, guard, "all", joint].append(ms)
+                    if scene == "up120":
+                        durations[arm, guard, "up120", joint].append(ms)
+
+
+def avg(rows, k):
+    x = [float(r[k]) for r in rows if np.isfinite(r[k])]
+    return np.mean(x) if x else np.nan
+
+
+def group(r):
+    return (
+        r["scene"]
+        if r["scene"]
+        in ("up120", "down120", "narrow_stepping_stones", "concentric_gaps")
+        else "flat"
+    )
+
+
+def compare():
+    for (arm, guard, scope, joint), data in pools.items():
+        v = np.vstack(data)
+        ds = durations[arm, guard, scope, joint]
+        tables["peaks"].append(
+            dict(
+                arm=arm,
+                guard=guard,
+                scope=scope,
+                joint=joint,
+                p99=percentile(v, 99),
+                maximum=v.max(),
+                over10_ticks=(v > 10).any(1).mean(),
+                events=len(ds),
+                duration_p50_ms=percentile(ds),
+                duration_p95_ms=percentile(ds, 95),
+                duration_p99_ms=percentile(ds, 99),
+                duration_max_ms=max(ds, default=0),
+            )
+        )
+    groups = defaultdict(list)
+    for row in tables["episodes"]:
+        groups[row["arm"], row["guard"], group(row)].append(row)
+    for (arm, guard, scene), rows in groups.items():
+        hit = [r for r in rows if np.isfinite(r["first_height_mm"])]
+        crossings = [
+            r[k]
+            for r in rows
+            for k in ("clearance_l_mm", "clearance_r_mm")
+            if np.isfinite(r[k])
+        ]
+        stance = sum(r["stance_points"] for r in rows)
+        straight = [r for r in rows if r["scene"].startswith("straight")]
+        tables["comparison"].append(
+            dict(
+                arm=arm,
+                guard=guard,
+                scene=scene,
+                n=len(rows),
+                completion=avg(rows, "success"),
+                safe=avg(rows, "safe_guard"),
+                fall=avg(rows, "fall"),
+                hit_rate=len(hit) / len(rows) if scene == "up120" else np.nan,
+                hit_mm=percentile([r["first_height_mm"] for r in hit]),
+                impulse_Ns=avg(hit, "impulse_Ns"),
+                crossings=len(crossings),
+                clear_mm=percentile(crossings),
+                sole=sum(r["support_points"] for r in rows) / stance
+                if stance
+                else np.nan,
+                over10=sum(r["speed_ticks"] for r in rows)
+                / sum(r["ticks"] for r in rows),
+                straight_abs_y_m=np.mean([abs(r["y"]) for r in straight])
+                if straight
+                else np.nan,
+                straight_abs_yaw_deg=np.mean([abs(r["yaw_deg"]) for r in straight])
+                if straight
+                else np.nan,
+                vx=avg(straight, "vx"),
+            )
+        )
+    for arm in dict.fromkeys(r["arm"] for r in tables["episodes"]):
+        data = [r for r in tables["comparison"] if r["arm"] == arm]
+        shadow = [r for r in data if r["guard"] == "shadow"]
+        strict = [r for r in data if r["guard"] == "strict"]
+        up = next(r for r in shadow if r["scene"] == "up120")
+        score = (
+            50 * avg(strict, "safe")
+            + 35 * avg(shadow, "completion")
+            + 10 * (1 - avg(shadow, "over10"))
+            + 5 * up["completion"] * (1 - up["hit_rate"])
+        )
+        tables["scores"].append(
+            dict(
+                arm=arm,
+                score=score,
+                strict_safe=avg(strict, "safe"),
+                shadow_success=avg(shadow, "completion"),
+                up_hit=up["hit_rate"],
+                shadow_over10=avg(shadow, "over10"),
+            )
+        )
+    if not preview:
+        assert (
+            len(tables["episodes"]) == 13 * (9 * 40 + 4 * 80)
+            and len(tables["scores"]) == 13
+        )
+    chosen = []
+    for bc in (2, 0):
+        arm = f"BF-B-BC{bc}_"
+        best = max(
+            (r for r in tables["scores"] if r["arm"].startswith(arm)),
+            key=lambda r: r["score"],
+        )
+        chosen.append(best["arm"])
+    (V / "best.txt").write_text("\n".join(chosen) + "\n")
+    return list(dict.fromkeys(["BEV", *chosen, "BF-B-BC2_600", "BF-B-BC0_600"]))
+
+
+def render(name):
+    rows = tables[name]
+    keys = list(rows[0])
+    lines = ["| " + " | ".join(keys) + " |", "|" + "---|" * len(keys)]
+
+    def cell(x):
+        if isinstance(x, (float, np.floating)):
+            return f"{x:.5g}" if np.isfinite(x) else "—"
+        return str(x)
+
+    return "\n".join(
+        lines + ["| " + " | ".join(cell(r[k]) for k in keys) + " |" for r in rows]
+    )
+
+
+def report():
+    for suite in ("probe", "sparse") if preview else ("stairs", "sparse", "flat"):
+        process(D / ("tmp/preview_" + suite if preview else "raw/" + suite))
+    chosen = compare()
+    (V / "models.txt").write_text("\n".join(chosen) + "\n")
+    sections = [
+        "# BEV Full 无 FPM · B 链固定 BC 对照",
+        "训练提交 `"
+        + (D / "logs/train_source.txt").read_text().strip()
+        + "`。种子 411，平地 BC 0.5，复杂地形固定 2 或 0。单种子结果仅描述这次实验。FP32 冻结配对，现场 PD、位置与力矩预算开启，速率限制和旧包络关闭。延迟为 0、5、10、15、20 ms。每个平地场景每档 4 次，复杂地形每档 8 次，分别记录影子和严格保护。所有比例均为 0–1。",
+        "## 组内选择",
+        "两组分别入选 "
+        + "、".join(chosen[1:3])
+        + "。平地和四类复杂地形等权。总分为严格无触发通过率 × 50、影子通过率 × 35、影子未超速子步比例 × 10、影子上楼通过率 × 未撞首阶比例 × 5 的和。平分优先早期检查点。选优和专项比较使用同一批场景，另列终版便于核对。",
+        render("scores"),
+        "## 五类任务",
+        "completion 为跑满或到达，safe 额外要求全程无保护触发。首阶碰撞率以全部上楼回合为分母。撞击高度取各回合首次接触中位数，冲量为命中回合首阶法向力水平分量绝对值按 5 ms 累积后的均值。脚尖球心过立面时插值并扣半径，每脚只取首次前向跨越，未跨越不计净空。sole 为支撑脚四角与地面垂直距离在 5 cm 内的点次比例，按 200 Hz 射线采样。平地直行偏移与偏航取绝对值均值。",
+        render("comparison"),
+        "## 200 Hz 膝踝速度",
+        "速度单位 rad/s。P99 与最大值合并左右轴全部有效子步，超速率按任一侧超过 10 统计，事件按单关节连续超限计时，终止处截断。",
+        render("peaks"),
+    ]
+    if "--final" in sys.argv:
+        for model in chosen:
+            if model != "BEV":
+                checks = json.loads((V / model / "onnx_cpu/checks.json").read_text())
+                for k in ("actor", "bev_sru"):
+                    x = checks[k]
+                    tables["export_checks"].append(
+                        dict(
+                            model=model,
+                            module=k,
+                            frames=x["sensor_frames"],
+                            max_error=x["sensor_max"],
+                            mirror=x.get("sensor_mirror_max", "—"),
+                        )
+                    )
+            for oc in (0, 50):
+                raw = json.loads((V / model / f"course_{oc}.json").read_text())
+                assert (
+                    raw["occlusion_percent"] == oc
+                    and raw["seed"] == 611
+                    and raw["strategy"] == model
+                )
+                stats = raw["statistics"]
+                assert len(stats) == 14 and all(
+                    x["total"] == 256 for x in stats.values()
+                )
+                for name, x in stats.items():
+                    tables["courses"].append(
+                        dict(model=model, occlusion=oc, terrain=name, **x)
+                    )
+                rate = sum(x["success"] for x in stats.values()) / (14 * 256)
+                base = next(
+                    (r["success"] for r in tables["full14"] if r["occlusion"] == oc),
+                    rate,
+                )
+                tables["full14"].append(
+                    dict(
+                        model=model,
+                        occlusion=oc,
+                        success=rate,
+                        delta_pp=100 * (rate - base),
+                    )
+                )
+        sections.extend(
+            [
+                "## 原协议 14 类复测",
+                "独立于 B 链专项，每类 256 回合，0% 和 50% 遮挡。",
+                render("full14"),
+                "## CPU 导出传感器回放",
+                render("export_checks"),
+            ]
+        )
+    for name, rows in tables.items():
+        if rows:
+            write(V / (name + ".csv"), rows)
+    (V / ("report.md" if "--final" in sys.argv else "selection.md")).write_text(
+        "\n\n".join(sections) + "\n"
+    )
+    print("Selected", chosen, flush=True)
+
+
+if __name__ == "__main__":
+    report()
