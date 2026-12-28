@@ -72,7 +72,11 @@ class Shadow:
         u.scene.update = self.update
         self.frozen = []
         opt_ids = {id(p) for group in optimizer.param_groups for p in group["params"]}
-        for module in (teacher.__self__, env._eq_fpm.base_fpm, env.bev_model):
+        modules = [teacher.__self__, env.bev_model]
+        self.has_fpm = getattr(env, "_eq_fpm", None) is not None
+        if getattr(env, "_eq_fpm", None) is not None:
+            modules.append(env._eq_fpm.base_fpm)
+        for module in modules:
             params = list(module.parameters())
             assert params and not any(id(p) in opt_ids for p in params)
             self.frozen.extend((p, p.detach().clone()) for p in params)
@@ -182,7 +186,7 @@ class Shadow:
 
     def verify(self, iteration):
         assert all(torch.equal(p, v) for p, v in self.frozen)
-        print("[F1 frozen PASS] Teacher FPM BEV", iteration, flush=True)
+        print("[F1 frozen PASS] Teacher FPM BEV" if self.has_fpm else "[frozen PASS] Teacher BEV", iteration, flush=True)
 
     def close(self):
         self.env.scene.update = self.original

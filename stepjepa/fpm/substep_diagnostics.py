@@ -101,6 +101,8 @@ class SubstepDiagnostics:
         ended = int(features[..., 11].sum())
         falls = int(features[..., 10].sum())
         abs_reward = np.abs(rewards).sum((0, 1), dtype=np.float64)
+        if "speed_wall" in self.weights or "feet_stumble" in self.weights or "terrain_swing_clearance" in self.weights:
+            base["reward_abs_means"] = dict(zip(self.weights, (abs_reward / (len(rewards)*rewards.shape[1])).tolist()))
         early = features[..., 13] > 0
         if "action_acc_l2" in self.weights:
             acc = rewards[..., self.env.reward_manager.active_terms.index("action_acc_l2")]

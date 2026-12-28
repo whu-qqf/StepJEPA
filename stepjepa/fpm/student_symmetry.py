@@ -77,12 +77,17 @@ def _mirror_support_features(features: torch.Tensor) -> torch.Tensor:
 
 
 def mirror_student_observation(student: torch.Tensor, mode: str) -> torch.Tensor:
-    """Mirror a packed elev-support, elev-only, or depth8-only observation."""
-    if mode not in ("elev_support", "elev_only", "depth8_only"):
+    """Mirror a packed closed-loop student observation."""
+    if mode not in ("elev_support", "elev_only", "depth8_only", "bev_full"):
         raise ValueError(f"Unsupported student mode {mode!r}")
     if student.ndim != 2:
         raise ValueError(f"Expected [batch, features], got {tuple(student.shape)}")
     state = mirror_student_state(student[:, :99])
+    if mode == "bev_full":
+        if student.shape[1] != 1065:
+            raise ValueError("bev_full requires 1065 features")
+        bev = student[:, 99:].reshape(-1, 2, 21, 23)
+        return torch.cat((state, bev.flip(-2).flatten(1)), dim=-1)
     if mode == "depth8_only":
         if student.shape[-1] != 99 + 8 * 18 * 32:
             raise ValueError(f"Unexpected depth8-only size {student.shape[-1]}")
@@ -122,13 +127,16 @@ def mirror_actions(actions: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def symmetric_flat_probe(actor, device):
-    obs = torch.zeros((1, 299), device=device)
+def symmetric_flat_probe(actor, device, mode="elev_support"):
+    obs = torch.zeros((1, 1065 if mode == "bev_full" else 299), device=device)
     obs[:, 0] = obs[:, 96] = .30
     obs[:, 8] = -1.
-    obs[:, 100], obs[:, 151] = .10, -.10
-    obs[:, 201:] = 1.
-    assert torch.equal(obs, mirror_student_observation(obs, "elev_support"))
+    if mode == "bev_full":
+        obs[:, 99 + 483:] = 1.
+    else:
+        obs[:, 100], obs[:, 151] = .10, -.10
+        obs[:, 201:] = 1.
+    assert torch.equal(obs, mirror_student_observation(obs, mode))
     a = actor(obs)
     diff = a - mirror_actions(a)
     return dict(sym_probe_mse=diff.square().mean().item(), sym_probe_max_diff=diff.abs().max().item(),

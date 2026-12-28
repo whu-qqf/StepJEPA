@@ -17,7 +17,7 @@ parser.add_argument("--teacher", type=Path, required=True)
 parser.add_argument("--reconstructor", type=Path,
                     help="Frozen BEV-SRU checkpoint. Required except in depth8_only mode.")
 parser.add_argument("--output", type=Path, required=True)
-parser.add_argument("--mode", choices=("elev_support", "elev_only", "depth8_only"), required=True)
+parser.add_argument("--mode", choices=("elev_support", "elev_only", "depth8_only", "bev_full"), required=True)
 parser.add_argument("--num-envs", type=int, default=1024)
 parser.add_argument("--stage1-iterations", type=int, default=2000)
 parser.add_argument("--stage2-iterations", type=int, default=1500, help="Total number of PPO updates")
@@ -86,7 +86,20 @@ parser.add_argument("--risk-hold-steps", type=int, default=8)
 parser.add_argument("--risk-release-steps", type=int, default=4)
 parser.add_argument("--risk-student-fraction", type=float, default=.2)
 AppLauncher.add_app_launcher_args(parser)
+parser.add_argument("--feet-stumble-weight", type=float, default=0.)
+parser.add_argument("--terrain-swing-clearance-weight", type=float, default=0.)
+parser.add_argument("--speed-wall-weight", type=float, default=0.)
+parser.add_argument("--speed-wall-warn", type=float, default=8.5)
+parser.add_argument("--speed-wall-red", type=float, default=10.)
+parser.add_argument("--speed-wall-red-gain", type=float, default=4.)
 args = parser.parse_args()
+extra_rewards = dict(feet_stumble=args.feet_stumble_weight,
+                     terrain_swing_clearance=args.terrain_swing_clearance_weight,
+                     speed_wall=args.speed_wall_weight)
+if any(extra_rewards.values()) and not args.substep_action_delay:
+    parser.error("B probe rewards require substep instrumentation")
+if args.mode == "bev_full" and args.equivariant_fpm:
+    parser.error("bev_full excludes equivariant FPM")
 if args.mode != "depth8_only" and (args.reconstructor is None or not args.reconstructor.is_file()):
     parser.error(f"Missing frozen BEV-SRU checkpoint: {args.reconstructor}")
 if not args.teacher.is_file():
@@ -118,11 +131,11 @@ if not 0 <= args.action_delay_jitter <= 1:
 if args.save_interval < 1 or not all(math.isfinite(v) and v > 0 for v in
                                      (args.joint_speed_soft_limit_knee, args.joint_speed_soft_limit_ankle)):
     parser.error("Save interval and both soft limits must be positive and finite")
-if args.deployment_actuator_emulation and (args.mode != "elev_support" or not args.field_profile):
-    parser.error("Deployment emulation requires elev_support and --field-profile")
+if args.deployment_actuator_emulation and (args.mode not in ("elev_support", "bev_full") or not args.field_profile):
+    parser.error("Deployment emulation requires elev_support or bev_full and --field-profile")
 if args.field_plant_pd and not (args.deployment_actuator_emulation and args.straight_coverage and
-                                args.equivariant_fpm and args.task == "FPM-G1-WYS-DR-v0"):
-    parser.error("F1 requires the WYS DR task with field emulation, coverage and equivariant FPM")
+                                (args.equivariant_fpm or args.mode == "bev_full") and args.task == "FPM-G1-WYS-DR-v0"):
+    parser.error("F1 requires the WYS DR task with field emulation, coverage and equivariant FPM or bev_full")
 field_options = dict(deployment_actuator_emulation=args.deployment_actuator_emulation,
                      field_position=args.field_position, field_rate=args.field_rate,
                      field_envelope=args.field_envelope, field_effort=args.field_effort)
@@ -246,16 +259,9 @@ def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, r
             torch.stack(gradient_norms).mean().item())
 
 
-def weighted_bc(weights, error, mirror_error=None):
-    mse = error.square().mean(-1)
-    if mirror_error is not None:
-        mse = .5 * (mse + mirror_error.square().mean(-1))
-    return (weights * mse).mean()
-
-
 def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_prob,
                   old_values, advantages, returns, teacher_actions, mode, symmetry=False,
-                  epochs=5, mini_batches=4, bc_sample_weights=None, flat_env=None):
+                  epochs=5, mini_batches=4, flat_env=None):
     grouped = []
     mirrored_student = mirrored_critic = mirrored_teacher = None
     mirrored_old_values = None
@@ -311,11 +317,6 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 bc_loss_orig = (distribution.mean - teacher_actions[batch_ids]).square().mean()
                 bc_loss_mirror = (mirrored_mean - mirrored_teacher[batch_ids]).square().mean()
                 bc_loss = 0.5 * (bc_loss_orig + bc_loss_mirror)
-                if bc_sample_weights is None:
-                    bc_term = BC_WEIGHT * bc_loss
-                else:
-                    bc_term = weighted_bc(bc_sample_weights[batch_ids], distribution.mean - teacher_actions[batch_ids],
-                                          mirrored_mean - mirrored_teacher[batch_ids])
                 sym_error = (mirrored_mean - mirror_actions(distribution.mean)).square()
                 sym_loss = sym_error.mean()
                 if flat_env is not None:
@@ -336,8 +337,16 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 bc_loss_orig = bc_loss
                 bc_loss_mirror = bc_loss.new_zeros(())
                 sym_loss = ppo_loss.new_zeros(())
-                bc_term = (BC_WEIGHT * bc_loss if bc_sample_weights is None else
-                           weighted_bc(bc_sample_weights[batch_ids], distribution.mean - teacher_actions[batch_ids]))
+            if flat_env is None:
+                bc_term = BC_WEIGHT * bc_loss
+            else:
+                from fpm.b_clearance import bc_parts
+                parts = bc_parts(flat_env[batch_ids], args.stage2_flat_bc_weight, BC_WEIGHT,
+                                 distribution.mean - teacher_actions[batch_ids],
+                                 mirrored_mean - mirrored_teacher[batch_ids] if symmetry else None)
+                bc_term = parts["bc_term_flat"] + parts["bc_term_complex"]
+                for key, part in parts.items():
+                    totals.setdefault(key, []).append(part.detach())
             loss = (ppo_loss + value_loss - ENTROPY_COEF * entropy + bc_term
                     + args.stage2_sym_loss_weight * sym_loss)
             if not torch.isfinite(loss):
@@ -430,7 +439,7 @@ def main():
                 setattr(cfg.rewards, func.__name__, RewardTermCfg(
                     func=func, weight=weight, params={"command_name": "base_velocity", "std": std}))
             cfg.rewards.stand_still.params["threshold"] = .08
-            print(f"[F] flat_bc_weight={args.stage2_flat_bc_weight} complex_bc_weight=2.0 "
+            print(f"[F] flat_bc_weight={args.stage2_flat_bc_weight} complex_bc_weight={BC_WEIGHT} "
                   f"hold={args.straight_hold_mode} sym_weight={args.stage2_sym_loss_weight}", flush=True)
             command.low_speed_rewards = True
             command.straight_hold_mode = args.straight_hold_mode
@@ -552,7 +561,7 @@ def main():
                       command_fractions={name: p for name, p, _, _ in BINS},
                       vx_ranges={name: [lo, hi] for name, _, lo, hi in BINS})
     if args.lowspeed_straight_rewards:
-        config["stage2"].update(flat_bc_weight=args.stage2_flat_bc_weight, complex_bc_weight=2.0,
+        config["stage2"].update(flat_bc_weight=args.stage2_flat_bc_weight, complex_bc_weight=BC_WEIGHT,
                                 straight_hold_mode=args.straight_hold_mode,
                                 reward_terms={**{f.__name__: w for f,w,_ in terms}, "stand_still_threshold": .08},
                                 reward_std={f.__name__: std for f,_,std in terms},
@@ -591,6 +600,15 @@ def main():
         cfg.rewards.action_acc_l2 = RewardTermCfg(func=reward_fns.action_acc_l2,
                                                   weight=args.action_acc_l2_weight)
         config["action_acc_l2_weight"] = args.action_acc_l2_weight
+    if any(extra_rewards.values()):
+        from isaaclab.managers import RewardTermCfg
+        from fpm import b_clearance
+        params = dict(warn=args.speed_wall_warn, red=args.speed_wall_red, red_gain=args.speed_wall_red_gain)
+        config["b_probe"] = dict(weights=extra_rewards, wall=params, other_axis_scale=.5)
+        for name, weight in extra_rewards.items():
+            if weight:
+                setattr(cfg.rewards, name, RewardTermCfg(func=getattr(b_clearance, name), weight=weight,
+                                                       params=params if name == "speed_wall" else {}))
     if not config_path.exists():
         config_path.write_text(json.dumps(config, indent=2) + "\n")
 
@@ -617,6 +635,8 @@ def main():
     try:
         if args.field_plant_pd:
             check_plant(env)
+        if any(extra_rewards.values()):
+            b_clearance.install(env.unwrapped)
         diag = None
 
         def check_substep_targets():
@@ -683,6 +703,10 @@ def main():
             (args.output / f"layout_{args.phase}.json").write_text(json.dumps(diag.term.layout, indent=2))
 
         obs = env.get_observations()
+        if args.mode == "bev_full":
+            assert obs["student"].shape == (args.num_envs, 1065)
+            assert not any(hasattr(env, name) for name in ("_prev_fpm_state", "_eq_fpm", "closed_loop_scan"))
+            print("[BEV FULL] 1065D student, no FPM or local scan", flush=True)
         if args.smoke and args.wys_observation_noise:
             # Compare clean encoding to the corresponding WYS terms in StepJEPA order.
             raw = env.states[-1]
@@ -726,6 +750,7 @@ def main():
             if args.phase == "resume" and saved["iteration"] != start_iteration:
                 raise ValueError(f"Expected a Stage 2 checkpoint at iteration {start_iteration}: {input_checkpoint}")
             policy.load_state_dict(saved["model"], strict=True)
+            print("source_action_std", policy.log_std.exp().mean().item(), flush=True)
             if args.phase in ("ppo", "warm_start"):
                 with torch.no_grad():
                     policy.log_std.fill_(math.log(args.stage2_action_std))
@@ -735,7 +760,7 @@ def main():
         optimizer = torch.optim.Adam(policy.parameters(), lr=learning_rate)
         (args.output / "observation_shapes.json").write_text(json.dumps({
             "student_raw_dim": obs["student"].shape[-1],
-            "actor_feature_dim": {"elev_support": 299, "elev_only": 201, "depth8_only": 201}[args.mode],
+            "actor_feature_dim": {"bev_full": 227, "elev_support": 299, "elev_only": 201, "depth8_only": 201}[args.mode],
             "critic_dim": obs["critic"].shape[-1],
             "actions": env.num_actions,
         }, indent=2) + "\n")
@@ -904,9 +929,9 @@ def main():
             save_checkpoint(policy, obs, stage=1, iteration=iterations_stage1, name="stage1_final.pt")
             return
 
-        probe = args.mode == "elev_support" and args.lowspeed_straight_rewards and full
+        probe = args.mode in ("elev_support", "bev_full") and args.lowspeed_straight_rewards and full
         if probe:
-            initial = {"stage": 2, "iteration": start_iteration, **symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device)}
+            initial = {"stage": 2, "iteration": start_iteration, **symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device, args.mode)}
             log_stream.write(json.dumps(initial, allow_nan=False) + "\n")
             log_stream.flush()
             print(initial, flush=True)
@@ -921,12 +946,9 @@ def main():
                                     flat("actions"), flat("log_prob"), flat("values"),
                                     advantages.flatten(), returns.flatten(), flat("teacher"), args.mode,
                                     symmetry=args.student_symmetry_augmentation,
-                                    flat_env=flat("flat_env") if args.lowspeed_straight_rewards else None,
-                                    bc_sample_weights=(args.stage2_flat_bc_weight * flat("flat_env").float() +
-                                                       2.0 * (~flat("flat_env")).float())
-                                    if args.lowspeed_straight_rewards else None)
+                                    flat_env=flat("flat_env") if args.lowspeed_straight_rewards else None)
             if probe and (log_field or iteration % 50 == 0 or iteration == stop_iteration or (args.equivariant_actor and iteration == 10)):
-                metrics.update(symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device))
+                metrics.update(symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device, args.mode))
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
             row = {"stage": 2, "iteration": iteration, **metrics,
                    "takeover_fraction": 0.0,
