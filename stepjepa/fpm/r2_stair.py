@@ -1,4 +1,4 @@
-"""Opt-in BEV R2. All distances in m. Only pyramid_stairs gets geometric shaping."""
+"""Opt-in BEV R2. All distances in m. Only the selected stair bucket gets geometric shaping."""
 
 import torch
 

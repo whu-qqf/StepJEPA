@@ -1,4 +1,5 @@
 import torch
+import pytest
 import numpy as np
 from fpm.r2_stair import (
     buckets,
@@ -17,10 +18,11 @@ from fpm.student_symmetry import mirror_actions
 from fpm.straight import COUNTS
 
 
-def test_gradient():
+@pytest.mark.parametrize("target", ["pyramid_stairs", "pyramid_stairs_inv"])
+def test_gradient(target):
     torch.manual_seed(411)
     types = torch.arange(1024) * 22 // 1024
-    flat, up = buckets(types, [s for s, n in COUNTS.items() for _ in range(n)])
+    flat, up = buckets(types, [s for s, n in COUNTS.items() for _ in range(n)], target)
     assert [int(m.sum()) for m in (flat, up, ~(flat | up))] == [93, 140, 791]
     model = GuideWalkActorCritic("bev_full", 1065, 894, 29, equivariant_actor=True)
     x, y = torch.randn(1024, 1065), torch.randn(1024, 29)
@@ -34,7 +36,7 @@ def test_gradient():
             p = [*model.actor.parameters(), *model.bev_encoder.parameters()]
             grad = torch.autograd.grad(r["bc_term_" + k], p, retain_graph=True)
             g.append(torch.cat([t.flatten() for t in grad]).norm().item())
-        print("R2 gradient", w, g)
+        print("R2 gradient", target, w, g)
         assert g[0] > 0 and g[2] > 0 and (g[1] == 0 if w == 0 else g[1] > 0)
         total = sum(v for k, v in r.items() if k.startswith("bc_term_"))
         assert (torch.autograd.grad(total, e, retain_graph=True)[0][up] == 0).all() == (

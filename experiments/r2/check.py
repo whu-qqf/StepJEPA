@@ -80,7 +80,8 @@ for bc in (2,) if probe else (2, 0):
     layout = json.loads((folder / "layout_warm_start.json").read_text())
     assert len(layout["columns"]) == 22 and layout["environment_counts"]["flat"] == 93
 
-    assert layout["environment_counts"]["pyramid_stairs"] == 140
+    for terrain in ("pyramid_stairs", "pyramid_stairs_inv"):
+        assert layout["environment_counts"][terrain] == 140
 
     def read(name):
         data = []
@@ -204,7 +205,12 @@ for bc in (2,) if probe else (2, 0):
 if not probe:
     assert configs[0] == configs[1]
 if smoke:
-    assert abs(first[0]["bc_term_flat"] - first[1]["bc_term_flat"]) < 1e-3
+    # Compare common contributions relatively. An absolute 1e-3
+    # allowance would exceed the entire flat BC term.
+    for key in ("bc_term_flat", "bc_term_other_complex", "bc_loss_up_stairs"):
+        a, b = (r[key] for r in first)
+        print("First rollout", key, a, b, "relative difference", abs(a - b) / max(a, b))
+        assert np.isclose(a, b, rtol=0.01, atol=0), (key, a, b)
 with (D / "logs" / f"rewards_{end}.csv").open("w") as f:
     writer = csv.DictWriter(f, list(output[0]), lineterminator="\n")
     writer.writeheader()
