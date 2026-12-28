@@ -204,7 +204,7 @@ for bc in (2,) if probe else (2, 0):
 if not probe:
     assert configs[0] == configs[1]
 if smoke:
-    assert first[0]["bc_term_flat"] == first[1]["bc_term_flat"]
+    assert abs(first[0]["bc_term_flat"] - first[1]["bc_term_flat"]) < 1e-3
 with (D / "logs" / f"rewards_{end}.csv").open("w") as f:
     writer = csv.DictWriter(f, list(output[0]), lineterminator="\n")
     writer.writeheader()

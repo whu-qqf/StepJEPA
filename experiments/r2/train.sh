@@ -13,7 +13,7 @@ case "$1" in
    up=2
    if [[ $1 == smoke0 || $1 == BF-R2-BC0-Stair ]]; then up=0; fi
    if [[ $1 == smoke* ]]; then extra+=(--smoke); fi
-   extra+=(--stage2-up-stairs-bc-weight "$up" --r2-stairs --riser-impulse-weight -8
+   extra+=(--stage2-up-stairs-bc-weight "$up" --r2-stairs --up-stairs-terrain pyramid_stairs_inv --riser-impulse-weight -8
            --toe-blocked-weight -3 --edge-clearance-weight 2 --toe-landing-weight 8
            --speed-wall-weight "${wall}");;
  *) exit 2;;
