@@ -1,0 +1,407 @@
+{
+  "task": "FPM-G1-WYS-DR-v0",
+  "field_plant_pd": true,
+  "deployment_actuator_emulation": true,
+  "field_position": true,
+  "field_rate": false,
+  "field_envelope": false,
+  "field_effort": true,
+  "field_profile": "/workspace/superlocomotion/migrated_workspace/bev_full_r2_stair_600/inputs/profile.json",
+  "actor_encoding": "wys_rel_v1",
+  "equivariant_actor": true,
+  "equivariant_fpm": false,
+  "joint_limit_rewards": {
+    "enabled": true,
+    "dof_pos_limits": -2.0,
+    "action_target_pos_limits": -5.0
+  },
+  "substep_action_delay": true,
+  "action_delay_profile": "orin_v1",
+  "action_delay_jitter": 0.1,
+  "action_delay_max_ms": 30.0,
+  "joint_speed_penalty": false,
+  "joint_speed_penalty_weight": -0.03,
+  "action_acc_l2_weight": 0.0,
+  "save_interval": 100,
+  "mode": "bev_full",
+  "teacher": "/workspace/superlocomotion/migrated_workspace/bev_full_r2_stair_600/source/stepjepa/weights/wys_teacher/model_30000.pt",
+  "teacher_frozen": true,
+  "reconstructor": "/workspace/superlocomotion/migrated_workspace/bev_full_r2_stair_600/source/deploy/stepjepa/weights/bev_sru_checkpoint.pt",
+  "reconstructor_frozen": true,
+  "num_envs": 1024,
+  "stage1_iterations": 0,
+  "stage1_checkpoint": null,
+  "stage2_resume": null,
+  "warm_start_stage2": "/workspace/superlocomotion/migrated_workspace/bev_full_no_fpm_3000_3000/bev_full/stage2_final.pt",
+  "stage2_iterations": 600,
+  "stage2_restart_after": 0,
+  "teacher_corruption": false,
+  "foothold_scan_randomization": {
+    "noise": false,
+    "xy_drift_m": [
+      0.0,
+      0.0
+    ],
+    "z_drift_m": [
+      0.0,
+      0.0
+    ]
+  },
+  "student_domain_randomization": {
+    "actor_state_noise": false,
+    "wys_observation_noise": true,
+    "wys_actor_encoding": true,
+    "ranges": {
+      "lin_vel": [
+        -0.15,
+        0.15
+      ],
+      "lin_vel_spike_probability": 0.0001,
+      "lin_vel_spike_amplitude": 5.0,
+      "ang_vel": [
+        -0.2,
+        0.2
+      ],
+      "ang_vel_spike_probability": 0.0001,
+      "ang_vel_spike_amplitude": 10.0,
+      "projected_gravity": [
+        -0.05,
+        0.05
+      ],
+      "joint_pos": [
+        -0.01,
+        0.01
+      ],
+      "joint_vel": [
+        -1.5,
+        1.5
+      ],
+      "post_scale": {
+        "ang_vel": 0.2,
+        "joint_vel": 0.05
+      }
+    },
+    "action_delay_steps": 0,
+    "camera_jitter": false,
+    "closed_loop_state_clean": true
+  },
+  "physical_domain_randomization": {
+    "material_friction": true,
+    "mass_scale": [
+      0.8,
+      1.2
+    ],
+    "com_offset_m": [
+      -0.05,
+      0.05
+    ],
+    "joint_default_offset_rad": [
+      -0.01,
+      0.01
+    ],
+    "joint_friction": [
+      -0.05,
+      0.05
+    ],
+    "pelvis_constant_force_n": [
+      -7.0,
+      7.0
+    ],
+    "static_friction": [
+      0.3,
+      1.6
+    ],
+    "dynamic_friction": [
+      0.3,
+      1.2
+    ],
+    "restitution": [
+      0.0,
+      0.5
+    ],
+    "actuator_pd_gain_scale": [
+      0.95,
+      1.05
+    ],
+    "damping_scale": [
+      0.95,
+      1.05
+    ],
+    "push_interval_s": [
+      4.0,
+      4.0
+    ],
+    "push_velocity": {
+      "x": [
+        -0.5,
+        0.5
+      ],
+      "y": [
+        -0.5,
+        0.5
+      ],
+      "z": [
+        -0.2,
+        0.2
+      ],
+      "roll": [
+        -0.52,
+        0.52
+      ],
+      "pitch": [
+        -0.52,
+        0.52
+      ],
+      "yaw": [
+        -0.78,
+        0.78
+      ]
+    },
+    "action_rate_l2": -0.01,
+    "gravity_assist": false,
+    "gravity_offset_curriculum": false
+  },
+  "rollout_steps_per_env": 24,
+  "seed": 411,
+  "terrain_names": [
+    "pyramid_stairs",
+    "pyramid_stairs_inv",
+    "boxes",
+    "random_rough",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope_inv",
+    "stepping_stones",
+    "pit",
+    "flat"
+  ],
+  "training_terrain_registry": "fpm.terrains.TRAINING_TERRAINS_CFG",
+  "ood_terrain_training": false,
+  "corridor_wall_training": false,
+  "strip_occlusion_probability": 0.5,
+  "strip_area_fraction": 0.5,
+  "command_fractions": {
+    "flat_stop": 0.15,
+    "flat_12_17": 0.1,
+    "flat_17_21": 0.15,
+    "flat_21_25": 0.1,
+    "flat_25_45": 0.3,
+    "flat_45_80": 0.1,
+    "flat_random": 0.1,
+    "complex_stop": 0.1,
+    "complex_turn": 0.02,
+    "complex_straight": 0.15,
+    "complex_random": 0.73
+  },
+  "command_resampling_time_s": [
+    6.0,
+    10.0
+  ],
+  "student_symmetry_augmentation": true,
+  "lowspeed_straight_rewards": true,
+  "command_ranges": {
+    "lin_vel_x": [
+      0.0,
+      1.0
+    ],
+    "lin_vel_y": [
+      -0.2,
+      0.2
+    ],
+    "ang_vel_z": [
+      -1.0,
+      1.0
+    ],
+    "heading_command": false
+  },
+  "stage1": {
+    "name": "risk_takeover_DAgger_plus_critic_GAE",
+    "risk_enter": 0.8,
+    "risk_release": 0.35,
+    "hold_steps": 8,
+    "release_steps": 4,
+    "student_fraction": 0.2,
+    "learning_rate": 0.0003,
+    "minibatch_size": 512
+  },
+  "stage2": {
+    "name": "GuideWalk_teacher_anchored_PPO",
+    "bc_weight": 2.0,
+    "action_std_initial": 0.15,
+    "action_std_min": 0.1,
+    "action_std_max": 0.2,
+    "entropy_coef": 0.001,
+    "learning_rate": 5e-05,
+    "log_ratio_clip": 2.0,
+    "approx_kl_early_stop": 0.03,
+    "symmetry_loss_weight": 0.0,
+    "flat_bc_weight": 0.5,
+    "complex_bc_weight": 2.0,
+    "straight_hold_mode": "full_segment",
+    "reward_terms": {
+      "track_lin_vel_xy_fine_exp": 1.0,
+      "straight_heading_drift_2s_exp": 1.0,
+      "straight_lateral_drift_2s_exp": 0.75,
+      "straight_ang_vel_z_exp": 0.5,
+      "stand_still_threshold": 0.08
+    },
+    "reward_std": {
+      "track_lin_vel_xy_fine_exp": 0.15,
+      "straight_heading_drift_2s_exp": 0.05,
+      "straight_lateral_drift_2s_exp": 0.08,
+      "straight_ang_vel_z_exp": 0.12
+    },
+    "push_cooldown_steps": 50,
+    "min_reference_age": 10,
+    "complex_resampling_time_s": [
+      6.0,
+      10.0
+    ],
+    "flat_resampling_time_s": [
+      5.0,
+      10.0
+    ],
+    "transition_probability": 0.5,
+    "low_accel_max": 0.65,
+    "acceleration_bin_ratio": [
+      3,
+      1
+    ],
+    "push_interval_s": [
+      4.0,
+      4.0
+    ],
+    "push_velocity_range": {
+      "x": [
+        -0.5,
+        0.5
+      ],
+      "y": [
+        -0.5,
+        0.5
+      ],
+      "z": [
+        -0.2,
+        0.2
+      ],
+      "roll": [
+        -0.52,
+        0.52
+      ],
+      "pitch": [
+        -0.52,
+        0.52
+      ],
+      "yaw": [
+        -0.78,
+        0.78
+      ]
+    },
+    "probe_interval": 50,
+    "stand_still_weight": 2.5,
+    "stand_still_std": 2.0,
+    "up_stairs_terrain": "pyramid_stairs_inv",
+    "up_stairs_bc_weight": 2.0
+  },
+  "straight_coverage": true,
+  "terrain_columns": [
+    "pyramid_stairs",
+    "pyramid_stairs",
+    "pyramid_stairs",
+    "pyramid_stairs_inv",
+    "pyramid_stairs_inv",
+    "pyramid_stairs_inv",
+    "boxes",
+    "boxes",
+    "boxes",
+    "random_rough",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope",
+    "hf_pyramid_slope_inv",
+    "stepping_stones",
+    "stepping_stones",
+    "stepping_stones",
+    "stepping_stones",
+    "stepping_stones",
+    "stepping_stones",
+    "pit",
+    "flat",
+    "flat"
+  ],
+  "terrain_rows": 10,
+  "vx_ranges": {
+    "flat_stop": [
+      0.0,
+      0.0
+    ],
+    "flat_12_17": [
+      0.12,
+      0.17
+    ],
+    "flat_17_21": [
+      0.17,
+      0.21
+    ],
+    "flat_21_25": [
+      0.21,
+      0.25
+    ],
+    "flat_25_45": [
+      0.25,
+      0.45
+    ],
+    "flat_45_80": [
+      0.45,
+      0.8
+    ],
+    "flat_random": [
+      0.0,
+      1.0
+    ],
+    "complex_stop": [
+      0.0,
+      0.0
+    ],
+    "complex_turn": [
+      0.0,
+      0.0
+    ],
+    "complex_straight": [
+      0.18,
+      0.6
+    ],
+    "complex_random": [
+      0.0,
+      1.0
+    ]
+  },
+  "b_probe": {
+    "weights": {
+      "feet_stumble": 0.0,
+      "terrain_swing_clearance": 0.0,
+      "speed_wall": -0.025,
+      "riser_impulse": -8.0,
+      "toe_blocked": -3.0,
+      "edge_clearance": 2.0,
+      "toe_landing": 8.0
+    },
+    "wall": {
+      "warn_knee": 14.0,
+      "warn_other": 16.0,
+      "red_offset": 1.5,
+      "red_gain": 4.0
+    },
+    "other_axis_scale": 0.5
+  },
+  "geometry": {
+    "cap": [
+      0.132,
+      0.0,
+      -0.025
+    ],
+    "radius": 0.01,
+    "spacing": 0.01,
+    "margin": 0.06,
+    "impulse_threshold_N": 20.0,
+    "terrain": "pyramid_stairs_inv"
+  }
+}

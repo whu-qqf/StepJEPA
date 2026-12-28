@@ -1,0 +1,9 @@
+bc_arm,bc_target,measured_terrain,zero_based_columns,forward_edge_ticks,contact_ticks,over20N_ticks
+2,pyramid_stairs,pyramid_stairs,0-2,0,0,0
+2,pyramid_stairs,pyramid_stairs_inv,3-5,34941,3893,2988
+0,pyramid_stairs,pyramid_stairs,0-2,11,0,0
+0,pyramid_stairs,pyramid_stairs_inv,3-5,35601,3380,2452
+2,pyramid_stairs_inv,pyramid_stairs,0-2,0,0,0
+2,pyramid_stairs_inv,pyramid_stairs_inv,3-5,35127,3251,2504
+0,pyramid_stairs_inv,pyramid_stairs,0-2,0,0,0
+0,pyramid_stairs_inv,pyramid_stairs_inv,3-5,35211,3602,2779

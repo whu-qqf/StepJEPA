@@ -1,0 +1,53 @@
+{
+  "method": "StepJEPA bev_full",
+  "mode": "bev_full",
+  "student_stage": 2,
+  "student_iteration": 300,
+  "student_observation_dim": 1065,
+  "actor_encoding": "wys_rel_v1",
+  "equivariant_actor": true,
+  "actor_verification": {
+    "max_python_error": 0.0,
+    "max_mirror_error": 0.0
+  },
+  "equivariant_fpm": false,
+  "foothold_verification": null,
+  "actor_torchscript_input": "raw",
+  "action_dim": 29,
+  "critic_observation_dim": 894,
+  "depth_frames": 8,
+  "depth_shape": [
+    18,
+    32
+  ],
+  "bev_shape": [
+    2,
+    21,
+    23
+  ],
+  "bev_torchscript": {
+    "cpu": "bev_sru.ts",
+    "cuda": null
+  },
+  "reconstruction_bounds_m": [
+    -1.5,
+    0.5
+  ],
+  "weights": {
+    "actor.ts": {
+      "bytes": 1405001,
+      "sha256": "e6b9fc65959cd01014e2fdc4ab2085cb41e0afdad059e84df87764d7ed6789f9"
+    },
+    "bev_sru.ts": {
+      "bytes": 930619,
+      "sha256": "3263e340d4600d671fc302aaeeb3b9d7675c818f9167455af9fcd4ad6d51cae0"
+    }
+  },
+  "sources": {
+    "student": "bev_full Stage 2 checkpoint, iteration 300",
+    "reconstructor": "frozen warp-JEPA BEV-SRU checkpoint used by the student",
+    "bev_source": "BEV-SRU inference implementation bundled with StepJEPA"
+  },
+  "student_sha256": "e60943be6177f502583c8afc87777f69c2893315d3dcd9650a4e85500335e7d8",
+  "reconstructor_sha256": "7bf75094e9a35b7f2e18ef8956ca9ceb0ce5b9dfe775cc8e5371e7ea1d4427e3"
+}
