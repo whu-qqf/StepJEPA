@@ -190,7 +190,7 @@ class Audit:
                 ends[:, mask],
                 final,
             )
-            assert self.u.b_cycle.geometry.max_contacts.item() <= 64
+
         weights = {
             k: self.u.reward_manager.get_term_cfg(k).weight
             for k in self.u.reward_manager.active_terms
@@ -200,6 +200,9 @@ class Audit:
             stage=2, iteration=it, weights=weights, first_contacts=self.windows.hits
         )
         if hits[0] is not None:
+            row["max_contacts_per_foot"] = int(
+                self.u.b_cycle.geometry.max_contacts.item()
+            )
             row["exposure"] = self.u.b_cycle.geometry.exposure_counts()
         for key, v in [("all", values), ("up", values[:, mask])]:
             row[key] = dict(

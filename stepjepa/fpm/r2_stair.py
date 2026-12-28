@@ -122,7 +122,6 @@ class Geometry:
         ]
         self.exposure = torch.zeros(len(self.ids), 4, dtype=torch.long, device=u.device)
         self.history = History(self.ids)
-        self.slots = torch.arange(64, device=u.device)
         self.offset = torch.arange(-6, 32, device=u.device) * 0.01
         self.local = self.offset.new_tensor(CAP)
         self.axis = self.offset.new_tensor([1.0, 0.0, 0.0])
@@ -133,7 +132,7 @@ class Geometry:
             view = sim.create_rigid_contact_view(
                 "/World/envs/env_*/Robot/" + side + "_ankle_roll_link",
                 filter_patterns=["/World/ground/terrain/mesh"],
-                max_contact_data_count=64 * u.num_envs,
+                max_contact_data_count=128 * u.num_envs,
             )
             assert view.sensor_count == u.num_envs and view.filter_count == 1
             self.views.append(view)
@@ -177,18 +176,33 @@ class Geometry:
         loads = []
         for side, view in enumerate(self.views):
             f, point, normal, _, counts, starts = view.get_contact_data(dt=DT)
-            n = counts.reshape(-1)[ids, None]
-            self.max_contacts = torch.maximum(self.max_contacts, counts.amax().float())
-            idx = (starts.reshape(-1)[ids, None].long() + self.slots).clamp(
-                0, len(point) - 1
+            n = counts.reshape(-1)[ids].long()
+            self.max_contacts = torch.maximum(self.max_contacts, n.amax().float())
+            # PhysX allocates one shared contact buffer per view. A single
+            # body may have more points than the per-body average.
+            first = starts.reshape(-1)[ids].long()
+            torch._assert_async(
+                (
+                    (n >= 0) & ((n == 0) | ((first >= 0) & (first + n <= len(point))))
+                ).all(),
+                "invalid contact range",
             )
-            travel = (normal[idx] * heading[:, None]).sum(-1)
-            local = ((point[idx] - p[:, side, None]) * a[:, side, None]).sum(-1)
-            loads.append(
-                face_force(
-                    travel, normal[idx][..., 2], local, f.flatten()[idx], self.slots < n
-                )
+            torch._assert_async(counts.sum() < len(point), "contact buffer saturated")
+            owner = torch.repeat_interleave(n)
+            local_idx = (
+                torch.arange(owner.numel(), device=u.device) - (n.cumsum(0) - n)[owner]
             )
+            idx = first[owner] + local_idx
+            travel = (normal[idx] * heading[owner]).sum(-1)
+            local = ((point[idx] - p[owner, side]) * a[owner, side]).sum(-1)
+            horizontal = face_force(
+                travel[:, None],
+                normal[idx, 2:3],
+                local[:, None],
+                f.flatten()[idx, None],
+                torch.ones_like(idx[:, None], dtype=torch.bool),
+            )
+            loads.append(torch.segment_reduce(horizontal, "sum", lengths=n))
         force = torch.stack(loads, -1)
         touch = cycle.samples[-1][1][ids].norm(dim=-1) > 1.0
         reset = (term.action_history_steps[ids] == 1) & (term._cycle_substep == 1)

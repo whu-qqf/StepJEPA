@@ -191,3 +191,17 @@ def test_idle_filter():
     ]
     assert eligible(rows) == ["idle"]
     assert set(eligible(rows, shared=True)) == {"idle", "busy", "loaded"}
+
+
+def test_contact_spans():
+    for counts in ([0, 88, 2, 0], [0, 0, 0, 0]):
+        n = torch.tensor(counts)
+        starts = torch.tensor([0, 4, 97, -1])
+        owner = torch.repeat_interleave(n)
+        idx = starts[owner] + torch.arange(owner.numel()) - (n.cumsum(0) - n)[owner]
+        loads = torch.segment_reduce(
+            torch.arange(100, dtype=torch.float32)[idx], "sum", lengths=n
+        )
+        assert loads.tolist() == [
+            sum(range(i, i + k)) for i, k in zip(starts.tolist(), counts)
+        ]
