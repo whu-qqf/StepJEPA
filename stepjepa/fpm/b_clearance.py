@@ -75,7 +75,7 @@ class Cycle:
         return torch.stack([s[index] for s in self.samples], 1)
 
 
-def install(u):
+def install(u, geometry=None):
     t = u.action_manager.get_term("joint_pos")
     cycle = u.b_cycle = Cycle()
     cycle.sensor = u.scene["contact_forces"]
@@ -87,6 +87,7 @@ def install(u):
     assert scan.cfg.ray_alignment == "yaw"
     torch.testing.assert_close(scan.ray_starts[0, :, :2], cycle.xy, atol=1e-6, rtol=0)
     cycle.local = cycle.xy.new_tensor([0.132, 0.0, -0.035])
+    cycle.geometry = geometry
     original = u.scene.update
 
     def update(dt):
@@ -97,6 +98,9 @@ def install(u):
                 t._asset.data.joint_vel,
                 cycle.sensor.data.net_forces_w[:, cycle.ids],
             )
+
+            if geometry is not None:
+                geometry.sample(t, cycle)
 
     u.scene.update = update
 

@@ -92,10 +92,24 @@ parser.add_argument("--speed-wall-weight", type=float, default=0.)
 parser.add_argument("--speed-wall-warn", type=float, default=8.5)
 parser.add_argument("--speed-wall-red", type=float, default=10.)
 parser.add_argument("--speed-wall-red-gain", type=float, default=4.)
+parser.add_argument("--stage2-up-stairs-bc-weight", type=float)
+parser.add_argument("--up-stairs-terrain", choices=("pyramid_stairs","pyramid_stairs_inv"), default="pyramid_stairs")
+parser.add_argument("--extreme-wall", action="store_true")
+parser.add_argument("--r2-stairs", action="store_true")
+for key in ("riser-impulse", "toe-blocked", "edge-clearance", "toe-landing"):
+    parser.add_argument("--"+key+"-weight", type=float, default=0.)
 args = parser.parse_args()
+split_bc = args.stage2_up_stairs_bc_weight is not None or args.r2_stairs
+if (split_bc or args.extreme_wall) and not (args.lowspeed_straight_rewards and args.substep_action_delay):
+    parser.error("R2 requires terrain sampling and substep action delay")
 extra_rewards = dict(feet_stumble=args.feet_stumble_weight,
                      terrain_swing_clearance=args.terrain_swing_clearance_weight,
                      speed_wall=args.speed_wall_weight)
+if args.r2_stairs:
+    extra_rewards.update(riser_impulse=args.riser_impulse_weight, toe_blocked=args.toe_blocked_weight,
+                         edge_clearance=args.edge_clearance_weight, toe_landing=args.toe_landing_weight)
+if args.extreme_wall and not args.speed_wall_weight:
+    parser.error("--extreme-wall requires a nonzero speed wall weight")
 if any(extra_rewards.values()) and not args.substep_action_delay:
     parser.error("B probe rewards require substep instrumentation")
 if args.mode == "bev_full" and args.equivariant_fpm:
@@ -261,7 +275,7 @@ def update_stage1(policy, optimizer, student_obs, critic_obs, teacher_actions, r
 
 def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_prob,
                   old_values, advantages, returns, teacher_actions, mode, symmetry=False,
-                  epochs=5, mini_batches=4, flat_env=None):
+                  epochs=5, mini_batches=4, flat_env=None, up_env=None):
     grouped = []
     mirrored_student = mirrored_critic = mirrored_teacher = None
     mirrored_old_values = None
@@ -337,7 +351,16 @@ def update_stage2(policy, optimizer, student_obs, critic_obs, actions, old_log_p
                 bc_loss_orig = bc_loss
                 bc_loss_mirror = bc_loss.new_zeros(())
                 sym_loss = ppo_loss.new_zeros(())
-            if flat_env is None:
+            if up_env is not None:
+                from fpm.r2_stair import parts as split_parts
+                parts = split_parts(flat_env[batch_ids], up_env[batch_ids], args.stage2_flat_bc_weight,
+                                    BC_WEIGHT, args.stage2_up_stairs_bc_weight,
+                                    distribution.mean - teacher_actions[batch_ids],
+                                    mirrored_mean - mirrored_teacher[batch_ids] if symmetry else None)
+                bc_term = sum(parts["bc_term_"+k] for k in ("flat", "up_stairs", "other_complex"))
+                for key, part in parts.items():
+                    totals.setdefault(key, []).append(part.detach())
+            elif flat_env is None:
                 bc_term = BC_WEIGHT * bc_loss
             else:
                 from fpm.b_clearance import bc_parts
@@ -605,10 +628,22 @@ def main():
         from fpm import b_clearance
         params = dict(warn=args.speed_wall_warn, red=args.speed_wall_red, red_gain=args.speed_wall_red_gain)
         config["b_probe"] = dict(weights=extra_rewards, wall=params, other_axis_scale=.5)
+        from fpm import r2_stair
+        if args.extreme_wall:
+            config["b_probe"]["wall"] = dict(warn_knee=14., warn_other=16., red_offset=1.5,
+                                               red_gain=args.speed_wall_red_gain)
+            params = dict(red_gain=args.speed_wall_red_gain)
+        if args.r2_stairs:
+            config["geometry"] = dict(cap=r2_stair.CAP, radius=.01, spacing=.01, margin=.06,
+                                      impulse_threshold_N=20., terrain=args.up_stairs_terrain)
         for name, weight in extra_rewards.items():
+            module = r2_stair if (args.extreme_wall and name=="speed_wall") or not hasattr(b_clearance,name) else b_clearance
             if weight:
-                setattr(cfg.rewards, name, RewardTermCfg(func=getattr(b_clearance, name), weight=weight,
+                setattr(cfg.rewards, name, RewardTermCfg(func=getattr(module, name), weight=weight,
                                                        params=params if name == "speed_wall" else {}))
+    if split_bc:
+        config["stage2"]["up_stairs_terrain"] = args.up_stairs_terrain
+        config["stage2"]["up_stairs_bc_weight"] = BC_WEIGHT if args.stage2_up_stairs_bc_weight is None else args.stage2_up_stairs_bc_weight
     if not config_path.exists():
         config_path.write_text(json.dumps(config, indent=2) + "\n")
 
@@ -635,8 +670,18 @@ def main():
     try:
         if args.field_plant_pd:
             check_plant(env)
+        up_mask = None
+        audit = None
+        if split_bc or args.extreme_wall:
+            from fpm import r2_stair
+            u = env.unwrapped
+            cmd = u.command_manager.get_term("base_velocity")
+            flat_mask, up_mask = r2_stair.buckets(u.scene.terrain.terrain_types, cmd.layout["columns"], args.up_stairs_terrain)
+            assert torch.equal(flat_mask,cmd.sampler.flat)
+            if u.num_envs == 1024:
+                assert (int(flat_mask.sum()), int(up_mask.sum())) == (93,140)
         if any(extra_rewards.values()):
-            b_clearance.install(env.unwrapped)
+            b_clearance.install(env.unwrapped, r2_stair.Geometry(u, up_mask) if args.r2_stairs else None)
         diag = None
 
         def check_substep_targets():
@@ -809,6 +854,10 @@ def main():
         if getattr(env, "substep_diagnostics", None) is not None:
             env.substep_diagnostics.flush(0, 0, args.output)
 
+        if args.extreme_wall:
+            from fpm.r2_stats import Audit
+            audit = Audit(u, up_mask, args.output)
+
         def rollout(stage):
             nonlocal obs
             student_rows, critic_rows, targets, flat_rows = [], [], [], []
@@ -841,6 +890,8 @@ def main():
                 if diag:
                     diag.prepare(action, execute_teacher if stage == 1 else None)
                 obs, reward, done, extras = env.step(action)
+                if audit is not None:
+                    audit.record(done)
                 reward = reward.reshape(-1)
                 done = done.reshape(-1).bool()
                 episode_steps.add_(1)
@@ -940,13 +991,16 @@ def main():
             log_field = shadow is not None and (iteration <= 20 or iteration % 10 == 0 or iteration == stop_iteration)
             iteration_started = time.monotonic()
             data = rollout(stage=2)
+            if audit is not None:
+                audit.flush(iteration, iteration == stop_iteration)
             returns, advantages = compute_gae(data["reward"], data["done"], data["values"], data["last_value"])
             flat = lambda key: data[key].flatten(0, 1)
             metrics = update_stage2(policy, optimizer, flat("student"), flat("critic"),
                                     flat("actions"), flat("log_prob"), flat("values"),
                                     advantages.flatten(), returns.flatten(), flat("teacher"), args.mode,
                                     symmetry=args.student_symmetry_augmentation,
-                                    flat_env=flat("flat_env") if args.lowspeed_straight_rewards else None)
+                                    flat_env=flat("flat_env") if args.lowspeed_straight_rewards else None,
+                                    up_env=up_mask.repeat(ROLLOUT_STEPS) if split_bc else None)
             if probe and (log_field or iteration % 50 == 0 or iteration == stop_iteration or (args.equivariant_actor and iteration == 10)):
                 metrics.update(symmetric_flat_probe(lambda x: policy.mean({"student": x}), env.device, args.mode))
             mean_len = sum(finished_lengths) / len(finished_lengths) if finished_lengths else 0.0
