@@ -96,12 +96,16 @@ class SpatialDCT2D(nn.Module):
         return x.to(orig_dtype) if orig_dtype == torch.float64 else x
 
 
-def fill_invalid_smooth(height: torch.Tensor, valid: torch.Tensor, steps: int = 14) -> torch.Tensor:
+def fill_invalid_smooth(
+    height: torch.Tensor, valid: torch.Tensor, steps: int = 14, *, trace_safe: bool = False
+) -> torch.Tensor:
     """Boundary-safe smooth extrapolation into ~valid cells before 2D DCT-II.
 
     Avoids zero-filling invalid cells (which would create ~78 cm artificial step cliffs
     at observation borders and corrupt high-frequency DCT coefficients).
     All valid cells remain strictly identical to `height`.
+    When `trace_safe=True`, uses fixed unrolled AvgPool2d steps with no data-dependent Python branching
+    for 100% static ONNX / TorchScript / TensorRT export compatibility.
     """
     orig_shape = height.shape
     h2d = height.reshape(-1, 1, orig_shape[-2], orig_shape[-1]).float()
@@ -118,17 +122,26 @@ def fill_invalid_smooth(height: torch.Tensor, valid: torch.Tensor, steps: int = 
 
     cur = torch.where(v2d, h2d, mean_val)
     known = v_float
-    kernel = h2d.new_ones((1, 1, 3, 3))
 
-    for _ in range(steps):
-        if bool((known > 0).all()):
-            break
-        weighted_sum = F.conv2d(cur * known, kernel, padding=1)
-        weight_count = F.conv2d(known, kernel, padding=1)
-        has_neighbor = weight_count > 0
-        propagated = torch.where(has_neighbor, weighted_sum / weight_count.clamp_min(1.0), cur)
-        cur = torch.where(v2d, h2d, propagated)
-        known = torch.where(v2d | has_neighbor, 1.0, 0.0)
+    if trace_safe:
+        for _ in range(steps):
+            w_avg = F.avg_pool2d(F.pad(cur * known, (1, 1, 1, 1)), kernel_size=3, stride=1)
+            w_cnt = F.avg_pool2d(F.pad(known, (1, 1, 1, 1)), kernel_size=3, stride=1)
+            has_nb = w_cnt > 1e-5
+            prop = torch.where(has_nb, w_avg / w_cnt.clamp_min(1e-5), cur)
+            cur = torch.where(v2d, h2d, prop)
+            known = torch.where(v2d, torch.ones_like(known), has_nb.to(known.dtype))
+    else:
+        kernel = h2d.new_ones((1, 1, 3, 3))
+        for _ in range(steps):
+            if bool((known > 0).all()):
+                break
+            weighted_sum = F.conv2d(cur * known, kernel, padding=1)
+            weight_count = F.conv2d(known, kernel, padding=1)
+            has_neighbor = weight_count > 0
+            propagated = torch.where(has_neighbor, weighted_sum / weight_count.clamp_min(1.0), cur)
+            cur = torch.where(v2d, h2d, propagated)
+            known = torch.where(v2d | has_neighbor, 1.0, 0.0)
 
     # Smooth the extrapolated (~valid) zone slightly while keeping valid cells strictly exact.
     for _ in range(2):

@@ -280,7 +280,7 @@ def generate_all_visualizations(
 ) -> list[Path]:
     """Generate 10-panel diagnostic figures across Stairs, Gaps, Stepping Stones, and Flat under 0% & 50% occlusion."""
     sf3 = models_dict["SF3"]
-    extras = {k: v for k, v in models_dict.items() if k in ("SF1", "SF2", "SF3_NoJEPA", "SF3_SpJEPA")}
+    extras = {k: v for k, v in models_dict.items() if k in ("SF1", "SF_FreqOnly", "SF3_NoJEPA", "SF3_SpJEPA")}
     generated: list[Path] = []
 
     scenes = [

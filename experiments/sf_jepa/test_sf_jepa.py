@@ -189,14 +189,19 @@ def test_dataset_split_isolation():
     assert info["test_runs"] > 40
 
 
-@pytest.mark.parametrize("variant", ["SF0_NoJEPA", "SF0", "SF1", "SF2", "SF3_NoJEPA", "SF3_SpJEPA", "SF3"])
+@pytest.mark.parametrize(
+    "variant", ["SF0_NoJEPA", "SF0", "SF1", "SF2", "SF_FreqOnly", "SF3_NoJEPA", "SF3_SpJEPA", "SF3"]
+)
 def test_onnx_export_parity_and_tensorrt_op_compatibility(variant: str):
     torch.manual_seed(11)
     model = SFJEPAModel(variant=variant).eval()
-    # Perturb dual-domain residual head slightly so non-zero residual + Gate path is actively exercised in ONNX!
+    # Perturb dual-domain / freq-only head slightly so non-zero spectral path is actively exercised in ONNX!
     if model.is_dual_domain:
         with torch.no_grad():
             model.freq_residual_head[-1].weight.normal_(0.0, 0.05)
+    elif model.is_freq_only:
+        with torch.no_grad():
+            model.freq_full_head[-1].weight.normal_(0.0, 0.05)
 
     wrapper = BEVInferenceWrapper(model).eval()
     for forbidden in ("target_encoder", "predictor", "freq_target_encoder", "freq_predictor", "sigreg"):
@@ -333,3 +338,16 @@ def test_nojepa_variants_exact_step0_init_and_zero_jepa_losses():
         m.update_ema()
         assert (float(comps["L_spatial_jepa"].item()) > 0.0) == exp_sp
         assert (float(comps["L_freq_jepa"].item()) > 0.0) == exp_fr
+
+    # Pure Frequency-Only check: NO spatial refiner, NO spatial gate, NO spatial JEPA, capacity ~0.42M
+    fo = SFJEPAModel(variant="SF_FreqOnly")
+    assert not hasattr(fo, "refiner") and not hasattr(fo, "gate_head") and not hasattr(fo, "target_encoder")
+    assert hasattr(fo, "freq_full_head") and hasattr(fo, "freq_target_encoder")
+    eff_fo = count_inference_params_and_macs(fo, torch.device("cpu"))
+    assert 0.38 <= eff_fo["params_M"] <= 0.45, f"Unexpected SF_FreqOnly param count: {eff_fo['params_M']}M"
+    loss_fo, comps_fo = fo.loss(bev, state, gt, valid, return_components=True)
+    assert torch.isfinite(loss_fo)
+    loss_fo.backward()
+    assert float(comps_fo["L_spatial_jepa"].item()) == 0.0
+    assert float(comps_fo["L_freq_jepa"].item()) > 0.0
+    assert sum(p.grad.norm().item() for p in fo.freq_full_head.parameters() if p.grad is not None) > 1e-5

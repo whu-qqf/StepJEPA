@@ -196,9 +196,9 @@ class LossWeights:
 
 
 class SFJEPAModel(nn.Module):
-    """Unified implementation of SF0..SF3 plus strict No-JEPA / Spatial-JEPA-only ablations."""
+    """Unified implementation of SF0..SF3, No-JEPA / SpJEPA ablations, and pure Frequency-Only (SF_FreqOnly)."""
 
-    VALID_VARIANTS = ("SF0_NoJEPA", "SF0", "SF1", "SF2", "SF3_NoJEPA", "SF3_SpJEPA", "SF3")
+    VALID_VARIANTS = ("SF0_NoJEPA", "SF0", "SF1", "SF2", "SF_FreqOnly", "SF3_NoJEPA", "SF3_SpJEPA", "SF3")
     DUAL_DOMAIN_VARIANTS = ("SF3_NoJEPA", "SF3_SpJEPA", "SF3")
 
     def __init__(
@@ -213,14 +213,16 @@ class SFJEPAModel(nn.Module):
             raise ValueError(f"Unknown variant {variant!r}; expected one of {self.VALID_VARIANTS}")
         self.variant = variant
         self.is_dual_domain = variant in self.DUAL_DOMAIN_VARIANTS
+        self.is_freq_only = variant == "SF_FreqOnly"
         self.has_spatial_jepa = variant in ("SF0", "SF1", "SF2", "SF3_SpJEPA", "SF3")
-        self.has_freq_jepa = variant == "SF3"
+        self.has_freq_jepa = variant in ("SF_FreqOnly", "SF3")
         self.weights = weights or LossWeights()
         self.ema_tau = ema_tau
 
-        # 1. Shared Context Encoder & Spatial Decoder (initialized FIRST so step-0 weights match identically across JEPA/NoJEPA)
+        # 1. Shared Context Encoder & (unless pure Frequency-Only) Spatial Decoder
         self.encoder = SharedBEVSRUEncoder(warp=True)
-        self.refiner = Refiner()
+        if not self.is_freq_only:
+            self.refiner = Refiner()
         self.dct = SpatialDCT2D(GRID_H, GRID_W)
 
         # Empirical per-band DCT standard deviations (DC separated from AC-low so DC offset never squashes AC-low).
@@ -236,7 +238,23 @@ class SFJEPAModel(nn.Module):
         ).clamp_min(1e-4)
         self.register_buffer("dct_scale", scale_map)
 
-        # 2. Online Spectral Branch & Adaptive Gated Residual Fusion (identical step-0 RNG order across SF3 / SF3_SpJEPA / SF3_NoJEPA)
+        # 2a. Pure Frequency-Only Decoder (NO Spatial U-Net Refiner, NO Spatial Gate; ~0.416M capacity-matched to SF3!)
+        if self.is_freq_only:
+            self.freq_encoder = SpectralEncoder(in_channels=4, hidden_channels=64)
+            self.freq_context_fusion = nn.Sequential(
+                spatial_block(64 + 64 + 4, 96),
+                spatial_block(96, 96),
+                spatial_block(96, 96),
+                spatial_block(96, 64),
+            )
+            self.freq_full_head = nn.Sequential(
+                spatial_block(64, 32),
+                nn.Conv2d(32, 2, 1),
+            )
+            nn.init.zeros_(self.freq_full_head[-1].weight)
+            nn.init.zeros_(self.freq_full_head[-1].bias)
+
+        # 2b. Online Dual-Domain Spectral Branch & Adaptive Gated Residual Fusion (SF3 / SF3_SpJEPA / SF3_NoJEPA)
         if self.is_dual_domain:
             self.freq_encoder = SpectralEncoder(in_channels=4, hidden_channels=64)
             self.freq_context_fusion = nn.Sequential(
@@ -305,6 +323,30 @@ class SFJEPAModel(nn.Module):
         n = b * t
         lat_flat = latent.flatten(0, 1)
         bev_flat = bev.flatten(0, 1)
+
+        if self.is_freq_only:
+            # 100% Pure Frequency-Domain Decoding (NO Spatial U-Net Refiner, NO Spatial Gate!)
+            coarse_norm, coarse_valid = bev_flat[:, 0].float(), bev_flat[:, 1].float()
+            coarse_h = coarse_norm - 0.5
+            online_h_for_dct = fill_invalid_smooth(coarse_h, coarse_valid > 0.5, steps=8, trace_safe=True)
+            c_base = self.dct.dct2d(online_h_for_dct)
+            spec_in = self._spectral_input(online_h_for_dct)
+            e_freq_obs = self.freq_encoder(spec_in)
+            z_ctx_dct = self.dct.dct2d(lat_flat.float()) / 2.0
+            z_freq_ctx = self.freq_context_fusion(torch.cat((z_ctx_dct, e_freq_obs, spec_in), dim=1))
+            raw_c_h, raw_c_sup = self.freq_full_head(z_freq_ctx).unbind(1)
+            c_delta = raw_c_h * self.dct_scale
+            c_pred = c_base + c_delta
+            h_final = self.dct.idct2d(c_pred).clamp(LOW, HIGH)
+            raw_sup = self.dct.idct2d(raw_c_sup)
+            delta_h = self.dct.idct2d(c_delta)
+            aux = {
+                "c_pred": c_pred.unflatten(0, (b, t)),
+                "delta_h": delta_h.unflatten(0, (b, t)),
+                "z_freq_ctx": z_freq_ctx.unflatten(0, (b, t)),
+                "e_freq_obs": e_freq_obs.unflatten(0, (b, t)),
+            }
+            return h_final.unflatten(0, (b, t)), raw_sup.unflatten(0, (b, t)), aux
 
         raw_out, dec_feat = self.refiner.forward_with_features(lat_flat, bev_flat)
         if raw_out.dtype in (torch.bfloat16, torch.float16):
@@ -512,22 +554,25 @@ class SFJEPAModel(nn.Module):
             "residual_abs_cm": l_height.new_zeros(()),
         }
 
-        # 5 & 6. L_gradient + L_edge (SF1, SF2, SF3_NoJEPA, SF3_SpJEPA, SF3)
-        if self.variant in ("SF1", "SF2", *self.DUAL_DOMAIN_VARIANTS):
+        # 5 & 6. L_gradient + L_edge (SF1, SF2, SF_FreqOnly, SF3_NoJEPA, SF3_SpJEPA, SF3)
+        if self.variant in ("SF1", "SF2", "SF_FreqOnly", *self.DUAL_DOMAIN_VARIANTS):
             l_grad, l_edge = self.compute_gradient_and_edge_losses(estimate, gt_zero, valid_b)
             total = total + w.gradient * l_grad + w.edge * l_edge
             components["L_gradient"] = l_grad.detach()
             components["L_edge"] = l_edge.detach()
 
-        # 4. L_frequency_reconstruction (SF2, SF3_NoJEPA, SF3_SpJEPA, SF3)
+        # 4. L_frequency_reconstruction (SF2, SF_FreqOnly, SF3_NoJEPA, SF3_SpJEPA, SF3)
         gt_filled = None
-        if self.variant in ("SF2", *self.DUAL_DOMAIN_VARIANTS):
+        if self.variant in ("SF2", "SF_FreqOnly", *self.DUAL_DOMAIN_VARIANTS):
             with torch.no_grad():
                 gt_filled = fill_invalid_smooth(gt_clamped, valid_b)
             l_freq_rec, band_stats = self.compute_frequency_recon_loss(estimate, gt_filled, valid_b)
             total = total + w.frequency_recon * l_freq_rec
             components["L_freq_recon"] = l_freq_rec.detach()
             components.update(band_stats)
+
+        if self.is_freq_only:
+            components["residual_abs_cm"] = (aux["delta_h"].abs().mean().detach() * 100.0)
 
         # Dual-domain spatial branch anchor + Gate/Residual telemetry (SF3_NoJEPA, SF3_SpJEPA, SF3)
         if self.is_dual_domain:

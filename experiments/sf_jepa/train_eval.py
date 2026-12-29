@@ -364,11 +364,12 @@ def train_single_variant(
                 loss.backward()
 
                 enc_gn = _grad_norm_of(model.encoder)
-                ref_gn = _grad_norm_of(model.refiner)
+                ref_gn = _grad_norm_of(getattr(model, "refiner", None))
                 freq_gn = (
                     _grad_norm_of(getattr(model, "freq_encoder", None))
                     + _grad_norm_of(getattr(model, "freq_context_fusion", None))
                     + _grad_norm_of(getattr(model, "freq_residual_head", None))
+                    + _grad_norm_of(getattr(model, "freq_full_head", None))
                     + _grad_norm_of(getattr(model, "freq_predictor", None))
                 )
                 gate_gn = _grad_norm_of(getattr(model, "gate_head", None))
@@ -484,7 +485,7 @@ def main() -> None:
     parser.add_argument(
         "--variants",
         nargs="+",
-        default=["SF0_NoJEPA", "SF0", "SF1", "SF2", "SF3_NoJEPA", "SF3_SpJEPA", "SF3"],
+        default=["SF0_NoJEPA", "SF0", "SF1", "SF2", "SF_FreqOnly", "SF3_NoJEPA", "SF3_SpJEPA", "SF3"],
     )
     parser.add_argument(
         "--output-dir",
@@ -619,11 +620,31 @@ def main() -> None:
     frozen_base = load_frozen_baseline_model(device)
 
     # Evaluate Frozen_Orig + all trained models on held-out Test split (0% and 50% occlusion)
+    # Reuse cached rows from metrics_full.csv if already evaluated, so incremental variants evaluate in ~90s!
+    csv_path = run_dir / "evaluation" / "metrics_full.csv"
+    cached_by_model: dict[str, list[dict]] = {}
+    cached_eff: dict[str, dict] = {}
+    if args.eval_only and csv_path.is_file():
+        with csv_path.open() as f:
+            for row in csv.DictReader(f):
+                cached_by_model.setdefault(row["model"], []).append(row)
+        sum_json = run_dir / "evaluation" / "train_summaries.json"
+        if sum_json.is_file():
+            cached_eff = json.loads(sum_json.read_text()).get("efficiency", {})
+
     all_eval_models: dict[str, torch.nn.Module] = {"Frozen_BEV_SRU_47ep": frozen_base, **trained_models}
     flat_rows: list[dict] = []
     efficiency_table: dict[str, dict] = {}
 
     for name, m in all_eval_models.items():
+        if name in cached_by_model and len(cached_by_model[name]) >= 36:
+            print(f"[REUSING CACHED EVAL] {name} ({len(cached_by_model[name])} rows)", flush=True)
+            flat_rows.extend(cached_by_model[name])
+            efficiency_table[name] = cached_eff.get(
+                name, {**count_inference_params_and_macs(m, device), **benchmark_latency_and_memory(m, device)}
+            )
+            continue
+
         eff = {**count_inference_params_and_macs(m, device), **benchmark_latency_and_memory(m, device)}
         efficiency_table[name] = eff
         for occ in (0, 50):

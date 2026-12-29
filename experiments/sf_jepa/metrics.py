@@ -14,7 +14,15 @@ from .models import LOW, HIGH, SharedBEVSRUEncoder, support_targets
 
 def count_inference_params_and_macs(model: torch.nn.Module, device: torch.device) -> dict[str, float]:
     """Count online inference parameters (excluding EMA targets/predictors) and approximate MACs."""
-    online_prefixes = ("encoder.", "refiner.", "freq_encoder.", "freq_context_fusion.", "freq_residual_head.", "gate_head.")
+    online_prefixes = (
+        "encoder.",
+        "refiner.",
+        "freq_encoder.",
+        "freq_context_fusion.",
+        "freq_residual_head.",
+        "freq_full_head.",
+        "gate_head.",
+    )
     params = sum(
         p.numel()
         for name, p in model.named_parameters()
@@ -56,9 +64,12 @@ def count_inference_params_and_macs(model: torch.nn.Module, device: torch.device
     if was_training:
         model.train()
 
-    # Add fixed 2D DCT/IDCT MatMul MACs for dual-domain variants (H*H*W + H*W*W per channel)
+    # Add fixed 2D DCT/IDCT MatMul MACs for dual-domain or pure frequency-only variants
     dct_macs = 0
-    if getattr(model, "is_dual_domain", False) or getattr(model, "variant", "") in ("SF3", "SF3_NoJEPA", "SF3_SpJEPA"):
+    if getattr(model, "is_freq_only", False):
+        per_map = GRID_H * GRID_H * GRID_W + GRID_H * GRID_W * GRID_W
+        dct_macs = per_map * (1 + 1 + 64 + 1 + 1)
+    elif getattr(model, "is_dual_domain", False) or getattr(model, "variant", "") in ("SF3", "SF3_NoJEPA", "SF3_SpJEPA"):
         per_map = GRID_H * GRID_H * GRID_W + GRID_H * GRID_W * GRID_W
         dct_macs = per_map * (1 + 64 + 1 + 1)
     return {
