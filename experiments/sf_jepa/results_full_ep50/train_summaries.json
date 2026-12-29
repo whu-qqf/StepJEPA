@@ -470,6 +470,126 @@
         "uuid": "GPU-f12bf692-0818-5191-8ab3-3bfc9a53c3a5",
         "name": "NVIDIA GeForce RTX 4090"
       }
+    },
+    "SF_OrthoWiener_NoJEPA": {
+      "variant": "SF_OrthoWiener_NoJEPA",
+      "epochs": 50,
+      "best_epoch": 22,
+      "best_val_mae_avg_cm": 3.7498426970236105,
+      "mean_epoch_sec": 30.07476845283061,
+      "total_train_val_sec": 1669.3026478802785,
+      "warm_start": false,
+      "onnx": {
+        "onnx_sha256": "8a98c29491d78829986264351882c33a6092e55f93043a47e4c0aad52668ff8b",
+        "ts_sha256": "8d2c88b8c3d2bfe85613c5fa7f11f615a55c2b6aa2539e91170c2b7c5457be49",
+        "opset": 17,
+        "op_types": [
+          "Add",
+          "Cast",
+          "Clip",
+          "Concat",
+          "Constant",
+          "ConstantOfShape",
+          "Conv",
+          "Cos",
+          "Div",
+          "Equal",
+          "Erf",
+          "Expand",
+          "Gather",
+          "Greater",
+          "GridSample",
+          "InstanceNormalization",
+          "LayerNormalization",
+          "Less",
+          "MatMul",
+          "Mod",
+          "Mul",
+          "Reshape",
+          "Resize",
+          "Shape",
+          "Sigmoid",
+          "Sin",
+          "Slice",
+          "Split",
+          "Squeeze",
+          "Sub",
+          "Tanh",
+          "Unsqueeze",
+          "Where"
+        ],
+        "tensorrt_whitelist_ok": true,
+        "random_32_max_height_err": 1.9073486328125e-06,
+        "random_32_max_support_err": 3.3974647521972656e-06,
+        "sensor_replay_frames": 400,
+        "sensor_replay_max_height_err": 4.76837158203125e-07,
+        "sensor_replay_max_support_err": 1.6689300537109375e-06
+      },
+      "gpu": {
+        "device": "cuda:0",
+        "uuid": "GPU-8b49ca6f-40a3-575d-53f1-061a867ddf46",
+        "name": "NVIDIA GeForce RTX 4090"
+      }
+    },
+    "SF_OrthoWiener": {
+      "variant": "SF_OrthoWiener",
+      "epochs": 50,
+      "best_epoch": 22,
+      "best_val_mae_avg_cm": 3.8351942517186703,
+      "mean_epoch_sec": 34.87941858492792,
+      "total_train_val_sec": 1877.5024979561567,
+      "warm_start": false,
+      "onnx": {
+        "onnx_sha256": "ee3847658868cfae0a20ff21ea142dfac67142eb2d280518ecb171358896722f",
+        "ts_sha256": "1a6bc08d6704fd6453fc5fe977aba7c558e194a4079d02103beac1c134eed8f5",
+        "opset": 17,
+        "op_types": [
+          "Add",
+          "Cast",
+          "Clip",
+          "Concat",
+          "Constant",
+          "ConstantOfShape",
+          "Conv",
+          "Cos",
+          "Div",
+          "Equal",
+          "Erf",
+          "Expand",
+          "Gather",
+          "Greater",
+          "GridSample",
+          "InstanceNormalization",
+          "LayerNormalization",
+          "Less",
+          "MatMul",
+          "Mod",
+          "Mul",
+          "Reshape",
+          "Resize",
+          "Shape",
+          "Sigmoid",
+          "Sin",
+          "Slice",
+          "Split",
+          "Squeeze",
+          "Sub",
+          "Tanh",
+          "Unsqueeze",
+          "Where"
+        ],
+        "tensorrt_whitelist_ok": true,
+        "random_32_max_height_err": 2.7418136596679688e-06,
+        "random_32_max_support_err": 5.662441253662109e-06,
+        "sensor_replay_frames": 400,
+        "sensor_replay_max_height_err": 4.76837158203125e-07,
+        "sensor_replay_max_support_err": 1.7285346984863281e-06
+      },
+      "gpu": {
+        "device": "cuda:0",
+        "uuid": "GPU-4a07b79d-f75c-968f-702d-3d33678668bb",
+        "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition"
+      }
     }
   },
   "efficiency": {
@@ -526,6 +646,18 @@
       "macs_M": 263.652876,
       "infer_ms": 3.491963157430291,
       "infer_peak_mib": 25.93310546875
+    },
+    "SF_OrthoWiener_NoJEPA": {
+      "params_M": 0.388379,
+      "macs_M": 250.020684,
+      "infer_ms": 3.015363682061434,
+      "infer_peak_mib": 34.6484375
+    },
+    "SF_OrthoWiener": {
+      "params_M": 0.388379,
+      "macs_M": 250.020684,
+      "infer_ms": 2.7358140144497156,
+      "infer_peak_mib": 34.6484375
     }
   }
 }

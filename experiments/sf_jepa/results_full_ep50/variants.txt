@@ -6,3 +6,5 @@ SF_FreqOnly
 SF3_NoJEPA
 SF3_SpJEPA
 SF3
+SF_OrthoWiener_NoJEPA
+SF_OrthoWiener

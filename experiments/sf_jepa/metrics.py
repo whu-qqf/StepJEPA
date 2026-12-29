@@ -69,7 +69,11 @@ def count_inference_params_and_macs(model: torch.nn.Module, device: torch.device
     if getattr(model, "is_freq_only", False):
         per_map = GRID_H * GRID_H * GRID_W + GRID_H * GRID_W * GRID_W
         dct_macs = per_map * (1 + 1 + 64 + 1 + 1)
-    elif getattr(model, "is_dual_domain", False) or getattr(model, "variant", "") in ("SF3", "SF3_NoJEPA", "SF3_SpJEPA"):
+    elif (
+        getattr(model, "is_dual_domain", False)
+        or getattr(model, "is_ortho_wiener", False)
+        or getattr(model, "variant", "") in ("SF3", "SF3_NoJEPA", "SF3_SpJEPA", "SF_OrthoWiener", "SF_OrthoWiener_NoJEPA")
+    ):
         per_map = GRID_H * GRID_H * GRID_W + GRID_H * GRID_W * GRID_W
         dct_macs = per_map * (1 + 64 + 1 + 1)
     return {

@@ -45,6 +45,29 @@ def check_gpu_safety(device: torch.device) -> dict[str, str]:
 
 
 @torch.no_grad()
+def fit_mode_std_on_train(
+    train_ds: CachedSFDataset, device: torch.device, max_batches: int = 160
+) -> torch.Tensor:
+    """Compute exact 21x23 per-eigenmode empirical signed DCT standard deviation Sigma(u, v) on train split."""
+    dct = SpatialDCT2D(GRID_H, GRID_W).to(device)
+    sq_sum = torch.zeros((GRID_H, GRID_W), device=device, dtype=torch.float64)
+    n_frames = 0
+    n_train = len(train_ds)
+    bsz = 128
+    for step, start_idx in enumerate(range(0, n_train, bsz)):
+        if step >= max_batches:
+            break
+        end_idx = min(start_idx + bsz, n_train)
+        gt = train_ds.tensors["height_sequence"][start_idx:end_idx, ..., -23:].to(device).clamp(LOW, HIGH)
+        val = train_ds.tensors["valid_sequence"][start_idx:end_idx, ..., -23:].to(device).bool()
+        filled = fill_invalid_smooth(gt, val)
+        c = dct.dct2d(filled)
+        sq_sum += c.double().square().sum(dim=(0, 1))
+        n_frames += c.shape[0] * c.shape[1]
+    return (sq_sum / max(n_frames, 1)).sqrt().clamp_min(1e-3).float().cpu()
+
+
+@torch.no_grad()
 def fit_band_std_on_train(
     train_ds: CachedSFDataset, device: torch.device, max_batches: int = 80
 ) -> tuple[float, float, float, float]:
@@ -181,7 +204,7 @@ def load_frozen_baseline_model(device: torch.device) -> SFJEPAModel:
     state = torch.load(BASELINE_PT, map_location=device, weights_only=True)
     missing, unexpected = model.load_state_dict(state, strict=False)
     assert not unexpected, f"Unexpected keys in frozen baseline checkpoint: {unexpected}"
-    assert all(k == "dct_scale" or k.startswith("dct.") for k in missing), f"Missing model weights: {missing}"
+    assert all(k in ("dct_scale", "mode_std") or k.startswith("dct.") for k in missing), f"Missing model weights: {missing}"
     model.requires_grad_(False)
     return model
 
@@ -293,6 +316,7 @@ def train_single_variant(
     train_ds: CachedSFDataset,
     val_ds: CachedSFDataset,
     band_std: tuple[float, ...],
+    mode_std: torch.Tensor,
     weights: LossWeights,
     device: torch.device,
     epochs: int,
@@ -302,11 +326,11 @@ def train_single_variant(
     warm_start: bool = False,
     smoke_steps: int = 0,
 ) -> tuple[SFJEPAModel, dict]:
-    """Train one variant (SF0/SF1/SF2/SF3) with deterministic seeding and full telemetry."""
+    """Train one variant with deterministic seeding and full telemetry."""
     torch.manual_seed(7)
     if device.type == "cuda":
         torch.cuda.manual_seed_all(7)
-    model = SFJEPAModel(variant=variant, weights=weights, band_std=band_std).to(device)
+    model = SFJEPAModel(variant=variant, weights=weights, band_std=band_std, mode_std=mode_std).to(device)
 
     if warm_start:
         base_state = torch.load(BASELINE_PT, map_location=device, weights_only=True)
@@ -467,7 +491,7 @@ def write_csv_table(rows: list[dict], out_csv: Path) -> None:
         return
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     with out_csv.open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -485,7 +509,18 @@ def main() -> None:
     parser.add_argument(
         "--variants",
         nargs="+",
-        default=["SF0_NoJEPA", "SF0", "SF1", "SF2", "SF_FreqOnly", "SF3_NoJEPA", "SF3_SpJEPA", "SF3"],
+        default=[
+            "SF0_NoJEPA",
+            "SF0",
+            "SF1",
+            "SF2",
+            "SF_FreqOnly",
+            "SF3_NoJEPA",
+            "SF3_SpJEPA",
+            "SF3",
+            "SF_OrthoWiener_NoJEPA",
+            "SF_OrthoWiener",
+        ],
     )
     parser.add_argument(
         "--output-dir",
@@ -522,10 +557,12 @@ def main() -> None:
     )
 
     weights = LossWeights()
+    mode_std_path = run_dir / "mode_std_21x23.pt"
     if args.eval_only and calib_path.is_file():
         calib = json.loads(calib_path.read_text())
         bs = calib["band_std"]
         band_std = (float(bs["dc"]), float(bs["ac_low"]), float(bs["mid"]), float(bs["high"]))
+        mode_std = torch.load(mode_std_path, map_location="cpu", weights_only=True) if mode_std_path.is_file() else None
         print(
             f"[LOADED BAND STD] dc={band_std[0]:.5f} ac_low={band_std[1]:.5f} mid={band_std[2]:.5f} high={band_std[3]:.5f}",
             flush=True,
@@ -533,8 +570,16 @@ def main() -> None:
     else:
         assert train_ds is not None
         band_std = fit_band_std_on_train(train_ds, device)
+        if mode_std_path.is_file():
+            mode_std = torch.load(mode_std_path, map_location="cpu", weights_only=True)
+        else:
+            mode_std = fit_mode_std_on_train(train_ds, device)
+            tmp_ms = mode_std_path.with_suffix(f".{args.variants[0]}.tmp")
+            torch.save(mode_std, tmp_ms)
+            tmp_ms.replace(mode_std_path)
         print(
-            f"[EMPIRICAL DCT BAND STD] dc={band_std[0]:.5f} ac_low={band_std[1]:.5f} mid={band_std[2]:.5f} high={band_std[3]:.5f}",
+            f"[EMPIRICAL DCT BAND STD] dc={band_std[0]:.5f} ac_low={band_std[1]:.5f} mid={band_std[2]:.5f} high={band_std[3]:.5f} | "
+            f"mode_std min={mode_std.min().item():.5f} max={mode_std.max().item():.5f}",
             flush=True,
         )
         if not calib_path.is_file() or args.mode == "smoke":
@@ -556,6 +601,7 @@ def main() -> None:
                 train_ds=train_ds,
                 val_ds=val_ds,
                 band_std=band_std,
+                mode_std=mode_std,
                 weights=weights,
                 device=device,
                 epochs=1,
@@ -585,6 +631,7 @@ def main() -> None:
                 train_ds=train_ds,
                 val_ds=val_ds,
                 band_std=band_std,
+                mode_std=mode_std,
                 weights=weights,
                 device=device,
                 epochs=args.epochs,
@@ -608,8 +655,11 @@ def main() -> None:
         for v in args.variants:
             ckpt = run_dir / "checkpoints" / v / f"{v}_best.pt"
             assert ckpt.is_file(), f"Missing checkpoint: {ckpt}"
-            m = SFJEPAModel(variant=v, weights=weights, band_std=band_std).to(device)
-            m.load_state_dict(torch.load(ckpt, map_location=device, weights_only=True), strict=True)
+            m = SFJEPAModel(variant=v, weights=weights, band_std=band_std, mode_std=mode_std).to(device)
+            state_d = torch.load(ckpt, map_location=device, weights_only=True)
+            missing, unexpected = m.load_state_dict(state_d, strict=False)
+            assert not unexpected, f"Unexpected keys in {v}: {unexpected}"
+            assert all(k in ("mode_std",) or k.startswith("dct.") for k in missing), f"Missing weights in {v}: {missing}"
             m.eval()
             trained_models[v] = m
             sum_file = run_dir / "logs" / f"{v}_summary.json"

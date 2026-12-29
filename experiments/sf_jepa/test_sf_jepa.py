@@ -190,13 +190,25 @@ def test_dataset_split_isolation():
 
 
 @pytest.mark.parametrize(
-    "variant", ["SF0_NoJEPA", "SF0", "SF1", "SF2", "SF_FreqOnly", "SF3_NoJEPA", "SF3_SpJEPA", "SF3"]
+    "variant",
+    [
+        "SF0_NoJEPA",
+        "SF0",
+        "SF1",
+        "SF2",
+        "SF_FreqOnly",
+        "SF3_NoJEPA",
+        "SF3_SpJEPA",
+        "SF3",
+        "SF_OrthoWiener_NoJEPA",
+        "SF_OrthoWiener",
+    ],
 )
 def test_onnx_export_parity_and_tensorrt_op_compatibility(variant: str):
     torch.manual_seed(11)
     model = SFJEPAModel(variant=variant).eval()
-    # Perturb dual-domain / freq-only head slightly so non-zero spectral path is actively exercised in ONNX!
-    if model.is_dual_domain:
+    # Perturb dual-domain / ortho-wiener / freq-only head slightly so non-zero spectral path is actively exercised in ONNX!
+    if model.is_dual_domain or model.is_ortho_wiener:
         with torch.no_grad():
             model.freq_residual_head[-1].weight.normal_(0.0, 0.05)
     elif model.is_freq_only:
@@ -351,3 +363,52 @@ def test_nojepa_variants_exact_step0_init_and_zero_jepa_losses():
     assert float(comps_fo["L_spatial_jepa"].item()) == 0.0
     assert float(comps_fo["L_freq_jepa"].item()) > 0.0
     assert sum(p.grad.norm().item() for p in fo.freq_full_head.parameters() if p.grad is not None) > 1e-5
+
+
+def test_ortho_wiener_mathematical_properties_and_gradients():
+    from experiments.sf_jepa.models import LOG_SIGMA0_SQ
+    from experiments.sf_jepa.metrics import count_inference_params_and_macs
+
+    torch.manual_seed(7)
+    ow_nj = SFJEPAModel(variant="SF_OrthoWiener_NoJEPA")
+    torch.manual_seed(7)
+    ow = SFJEPAModel(variant="SF_OrthoWiener")
+
+    # 1. Exact Butterworth partition of unity Phi_L + Phi_H == 1 and strict zero DC Phi_H(0,0) == 0
+    assert torch.allclose(ow.dct.butterworth_low + ow.dct.butterworth_high, torch.ones_like(ow.dct.butterworth_low))
+    assert float(ow.dct.butterworth_high[0, 0].item()) == 0.0
+
+    # 2. No black-box gate_head MLP; smaller parameter footprint than heuristic SF3
+    assert not hasattr(ow, "gate_head")
+    eff_ow = count_inference_params_and_macs(ow, torch.device("cpu"))
+    eff_sf3 = count_inference_params_and_macs(SFJEPAModel(variant="SF3"), torch.device("cpu"))
+    assert eff_ow["params_M"] < eff_sf3["params_M"]
+
+    # 3. Closed-form Wiener Gain algebraic equivalence: sigma^2 / (sigma^2 + sigma_0^2) == sigmoid(s - log(sigma_0^2))
+    s = torch.linspace(LOG_SIGMA0_SQ - 5.0, LOG_SIGMA0_SQ + 5.0, 50)
+    sigma_sq = s.exp()
+    sigma0_sq = torch.tensor(LOG_SIGMA0_SQ).exp()
+    wiener_ratio = sigma_sq / (sigma_sq + sigma0_sq)
+    wiener_sig = torch.sigmoid(s - LOG_SIGMA0_SQ)
+    assert torch.allclose(wiener_ratio, wiener_sig, atol=1e-6)
+
+    # 4. Identical Step-0 online weights between SF_OrthoWiener and SF_OrthoWiener_NoJEPA + non-zero gradients
+    for mod_name in ("encoder", "refiner", "freq_encoder", "freq_context_fusion", "freq_residual_head"):
+        for (_, p1), (_, p2) in zip(
+            getattr(ow_nj, mod_name).named_parameters(), getattr(ow, mod_name).named_parameters(), strict=True
+        ):
+            assert torch.equal(p1, p2)
+
+    bev = torch.randn(2, 8, 2, GRID_H, GRID_W)
+    bev[:, :, 1] = (bev[:, :, 1] > 0).float()
+    state = torch.randn(2, 8, 99)
+    gt = torch.randn(2, 8, GRID_H, GRID_W).clamp(-1.2, 0.3)
+    valid = torch.ones(2, 8, GRID_H, GRID_W, dtype=torch.bool)
+
+    loss, comps = ow.loss(bev, state, gt, valid, return_components=True)
+    assert torch.isfinite(loss)
+    assert float(comps["L_wiener_var"].item()) >= 0.0
+    loss.backward()
+    assert sum(p.grad.norm().item() for p in ow.freq_residual_head.parameters() if p.grad is not None) > 1e-5
+    # Verify logvar channel (row 1 of refiner.head) gets direct variance NLL gradient even at step 0!
+    assert float(ow.refiner.head.weight.grad[1].norm().item()) > 1e-6

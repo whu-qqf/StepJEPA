@@ -173,11 +173,14 @@ def render_10panel_comparison(
     ax.set_ylabel("y (m)")
     fig.colorbar(im_b, ax=ax, fraction=0.046, pad=0.03, label="Height (m)")
 
-    # (5) SF-JEPA (SF3) Reconstruction
+    vname = getattr(sf_jepa_model, "variant", "SF3")
+    gate_label = "Wiener Gain K(x)" if getattr(sf_jepa_model, "is_ortho_wiener", False) else "Adaptive Gate"
+
+    # (5) Primary SF-JEPA Reconstruction
     ax = axes[1, 0]
     im_s = ax.imshow(sf_np, cmap=cmap_h, vmin=h_vmin, vmax=h_vmax, origin="lower", extent=extent)
     ax.axhline(y_slice_m, color="white", ls="--", lw=1.0)
-    ax.set_title(f"5. SF-JEPA [SF3] (MAE={np.nanmean(err_sf_cm):.2f} cm)")
+    ax.set_title(f"5. {vname} (MAE={np.nanmean(err_sf_cm):.2f} cm)")
     ax.set_xlabel("x (m)")
     ax.set_ylabel("y (m)")
     fig.colorbar(im_s, ax=ax, fraction=0.046, pad=0.03, label="Height (m)")
@@ -193,7 +196,7 @@ def render_10panel_comparison(
 
     ax = axes[1, 2]
     im_es = ax.imshow(err_sf_cm, cmap=cmap_err, vmin=0.0, vmax=err_vmax, origin="lower", extent=extent)
-    ax.set_title("6b. |Error| SF-JEPA [SF3] (cm)")
+    ax.set_title(f"6b. |Error| {vname} (cm)")
     ax.set_xlabel("x (m)")
     ax.set_ylabel("y (m)")
     fig.colorbar(im_es, ax=ax, fraction=0.046, pad=0.03, label="|Error| (cm)")
@@ -211,7 +214,7 @@ def render_10panel_comparison(
     cmap_sp.set_bad("white")
     im_sp = ax.imshow(tiled_spec, cmap=cmap_sp, vmin=s_vmin, vmax=s_vmax, origin="lower", aspect="auto")
     ax.set_xticks([11, 35, 59])
-    ax.set_xticklabels(["GT", "BEV-SRU", "SF-JEPA"])
+    ax.set_xticklabels(["GT", "BEV-SRU", vname])
     ax.set_ylabel("DCT u (y-freq)")
     ax.set_title("7. 2D DCT Spectrum log10(|C| cm)")
     fig.colorbar(im_sp, ax=ax, fraction=0.046, pad=0.03, label="log10(cm)")
@@ -223,7 +226,7 @@ def render_10panel_comparison(
     ax.plot(x_coords, base_np[best_row] * 100.0, "--s", color="#d95f02", lw=1.8, ms=3.5, label="Orig BEV-SRU")
     for ename, ep in extra_preds.items():
         ax.plot(x_coords, ep[best_row] * 100.0, ":", lw=1.5, label=ename)
-    ax.plot(x_coords, sf_np[best_row] * 100.0, "-^", color="#1b9e77", lw=2.0, ms=4, label="SF-JEPA (SF3)")
+    ax.plot(x_coords, sf_np[best_row] * 100.0, "-^", color="#1b9e77", lw=2.0, ms=4, label=vname)
     ax.set_title(f"8. Longitudinal Height Profile (y={y_slice_m:+.2f} m)")
     ax.set_xlabel("x (m)")
     ax.set_ylabel("Elevation (cm)")
@@ -239,7 +242,7 @@ def render_10panel_comparison(
     grad_sf = np.diff(sf_np[best_row]) * 100.0
     ax.plot(x_mid, grad_gt, "k-o", lw=2.2, ms=4, label="GT Δh/Δx")
     ax.plot(x_mid, grad_base, "--s", color="#d95f02", lw=1.8, ms=3.5, label="BEV-SRU Δh/Δx")
-    ax.plot(x_mid, grad_sf, "-^", color="#1b9e77", lw=2.0, ms=4, label="SF-JEPA Δh/Δx")
+    ax.plot(x_mid, grad_sf, "-^", color="#1b9e77", lw=2.0, ms=4, label=f"{vname} Δh/Δx")
     ax.axhline(0.0, color="gray", lw=0.8)
     ax.set_title("9. Edge Gradient Profile (cm / 5cm cell)")
     ax.set_xlabel("x (m)")
@@ -257,14 +260,14 @@ def render_10panel_comparison(
     ax.set_ylabel("y (m)")
     fig.colorbar(im_r, ax=ax, fraction=0.046, pad=0.03, label="Residual (cm)")
 
-    # (10b) Adaptive Gate Heatmap ([0, 1] fixed scale)
+    # (10b) Closed-Form Wiener Gain / Adaptive Gate Heatmap ([0, 1] fixed scale)
     ax = axes[2, 3]
     gate_np = sf_gate.cpu().numpy()
     im_gt_map = ax.imshow(gate_np, cmap="YlGnBu", vmin=0.0, vmax=1.0, origin="lower", extent=extent)
-    ax.set_title(f"10b. Adaptive Gate (mean={gate_np.mean():.3f})")
+    ax.set_title(f"10b. {gate_label} (mean={gate_np.mean():.3f})")
     ax.set_xlabel("x (m)")
     ax.set_ylabel("y (m)")
-    fig.colorbar(im_gt_map, ax=ax, fraction=0.046, pad=0.03, label="Gate [0, 1]")
+    fig.colorbar(im_gt_map, ax=ax, fraction=0.046, pad=0.03, label=f"{gate_label} [0, 1]")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path, dpi=180)
@@ -279,8 +282,13 @@ def generate_all_visualizations(
     out_dir: Path,
 ) -> list[Path]:
     """Generate 10-panel diagnostic figures across Stairs, Gaps, Stepping Stones, and Flat under 0% & 50% occlusion."""
-    sf3 = models_dict["SF3"]
-    extras = {k: v for k, v in models_dict.items() if k in ("SF1", "SF_FreqOnly", "SF3_NoJEPA", "SF3_SpJEPA")}
+    sf_main = models_dict.get("SF_OrthoWiener", models_dict["SF3"])
+    main_tag = "SF-OrthoWiener" if "SF_OrthoWiener" in models_dict else "SF3"
+    extras = {
+        k: v
+        for k, v in models_dict.items()
+        if k in ("SF1", "SF_FreqOnly", "SF3_NoJEPA", "SF3", "SF_OrthoWiener_NoJEPA") and k != ("SF_OrthoWiener" if "SF_OrthoWiener" in models_dict else "SF3")
+    }
     generated: list[Path] = []
 
     scenes = [
@@ -296,12 +304,12 @@ def generate_all_visualizations(
             out_file = out_dir / f"sf_jepa_10panel_{slug}_occ{occ}.png"
             render_10panel_comparison(
                 baseline_model=baseline_model,
-                sf_jepa_model=sf3,
+                sf_jepa_model=sf_main,
                 dataset=test_dataset,
                 sample_idx=idx,
                 out_path=out_file,
                 occlusion_percent=occ,
-                title_prefix=f"[{slug.upper()}] ",
+                title_prefix=f"[{slug.upper()} | {main_tag}] ",
                 extra_models=extras,
             )
             generated.append(out_file)

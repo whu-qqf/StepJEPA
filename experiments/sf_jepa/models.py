@@ -9,10 +9,12 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .dct2d import GRID_H, GRID_W, SpatialDCT2D, fill_invalid_smooth
+from .dct2d import CELL_M, GRID_H, GRID_W, SpatialDCT2D, fill_invalid_smooth
 
 LOW, HIGH = -1.5, 0.5
 SUPPORT_FLOOR = -1.35
+# Nyquist half-cell localization variance sigma_0^2 = (Delta_x / 2)^2 = (0.025 m)^2 = 6.25e-4 m^2
+LOG_SIGMA0_SQ = float(torch.tensor((0.5 * CELL_M) ** 2).log().item())
 
 
 def support_targets(height: torch.Tensor, valid: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -138,16 +140,16 @@ class SharedBEVSRUEncoder(nn.Module):
 
 
 class Refiner(nn.Module):
-    """Exact Spatial Decoder from deployed BEV-SRU, optionally exposing pre-head features."""
+    """Exact Spatial Decoder from deployed BEV-SRU (out_channels=2, or 3 with Wiener log-variance)."""
 
-    def __init__(self) -> None:
+    def __init__(self, out_channels: int = 2) -> None:
         super().__init__()
         self.down1 = spatial_block(64, 48, stride=2)
         self.down2 = spatial_block(48, 64, stride=2)
         self.middle = spatial_block(64, 64)
         self.up1 = spatial_block(112, 48)
         self.up2 = spatial_block(114, 32)
-        self.head = nn.Conv2d(32, 2, 1)
+        self.head = nn.Conv2d(32, out_channels, 1)
 
     def forward_with_features(self, features: torch.Tensor, coarse: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         mid = self.down1(features)
@@ -196,16 +198,29 @@ class LossWeights:
 
 
 class SFJEPAModel(nn.Module):
-    """Unified implementation of SF0..SF3, No-JEPA / SpJEPA ablations, and pure Frequency-Only (SF_FreqOnly)."""
+    """Unified implementation of SF0..SF3, No-JEPA/FreqOnly ablations, and zero-heuristic SF_OrthoWiener."""
 
-    VALID_VARIANTS = ("SF0_NoJEPA", "SF0", "SF1", "SF2", "SF_FreqOnly", "SF3_NoJEPA", "SF3_SpJEPA", "SF3")
+    VALID_VARIANTS = (
+        "SF0_NoJEPA",
+        "SF0",
+        "SF1",
+        "SF2",
+        "SF_FreqOnly",
+        "SF3_NoJEPA",
+        "SF3_SpJEPA",
+        "SF3",
+        "SF_OrthoWiener_NoJEPA",
+        "SF_OrthoWiener",
+    )
     DUAL_DOMAIN_VARIANTS = ("SF3_NoJEPA", "SF3_SpJEPA", "SF3")
+    ORTHO_WIENER_VARIANTS = ("SF_OrthoWiener_NoJEPA", "SF_OrthoWiener")
 
     def __init__(
         self,
         variant: str = "SF3",
         weights: LossWeights | None = None,
         band_std: tuple[float, ...] = (15.0, 0.30, 0.078, 0.032),
+        mode_std: torch.Tensor | None = None,
         ema_tau: float = 0.004,
     ) -> None:
         super().__init__()
@@ -213,19 +228,25 @@ class SFJEPAModel(nn.Module):
             raise ValueError(f"Unknown variant {variant!r}; expected one of {self.VALID_VARIANTS}")
         self.variant = variant
         self.is_dual_domain = variant in self.DUAL_DOMAIN_VARIANTS
+        self.is_ortho_wiener = variant in self.ORTHO_WIENER_VARIANTS
         self.is_freq_only = variant == "SF_FreqOnly"
-        self.has_spatial_jepa = variant in ("SF0", "SF1", "SF2", "SF3_SpJEPA", "SF3")
-        self.has_freq_jepa = variant in ("SF_FreqOnly", "SF3")
+        self.has_spatial_jepa = variant in ("SF0", "SF1", "SF2", "SF3_SpJEPA", "SF3", "SF_OrthoWiener")
+        self.has_freq_jepa = variant in ("SF_FreqOnly", "SF3", "SF_OrthoWiener")
         self.weights = weights or LossWeights()
         self.ema_tau = ema_tau
 
-        # 1. Shared Context Encoder & (unless pure Frequency-Only) Spatial Decoder
+        # 1. Shared Context Encoder & Spatial Decoder
         self.encoder = SharedBEVSRUEncoder(warp=True)
         if not self.is_freq_only:
-            self.refiner = Refiner()
+            # OrthoWiener outputs 3 channels: (mu_sp, log_sigma_sp^2, support_logit) -> deletes black-box gate_head!
+            self.refiner = Refiner(out_channels=3 if self.is_ortho_wiener else 2)
+            if self.is_ortho_wiener:
+                with torch.no_grad():
+                    self.refiner.head.weight[1].normal_(0.0, 0.01)
+                    self.refiner.head.bias[1].fill_(LOG_SIGMA0_SQ - 1.0)
         self.dct = SpatialDCT2D(GRID_H, GRID_W)
 
-        # Empirical per-band DCT standard deviations (DC separated from AC-low so DC offset never squashes AC-low).
+        # Empirical per-band DCT standard deviations (legacy variants) + exact 21x23 per-mode spectrum (OrthoWiener)
         if len(band_std) == 3:
             dc_s, aclow_s, mid_s, high_s = max(band_std[0] * 4.0, 1.0), band_std[0], band_std[1], band_std[2]
         else:
@@ -238,7 +259,10 @@ class SFJEPAModel(nn.Module):
         ).clamp_min(1e-4)
         self.register_buffer("dct_scale", scale_map)
 
-        # 2a. Pure Frequency-Only Decoder (NO Spatial U-Net Refiner, NO Spatial Gate; ~0.416M capacity-matched to SF3!)
+        init_mode_std = mode_std.float().clamp_min(1e-3) if mode_std is not None else scale_map.clone()
+        self.register_buffer("mode_std", init_mode_std)
+
+        # 2a. Pure Frequency-Only Decoder
         if self.is_freq_only:
             self.freq_encoder = SpectralEncoder(in_channels=4, hidden_channels=64)
             self.freq_context_fusion = nn.Sequential(
@@ -254,7 +278,25 @@ class SFJEPAModel(nn.Module):
             nn.init.zeros_(self.freq_full_head[-1].weight)
             nn.init.zeros_(self.freq_full_head[-1].bias)
 
-        # 2b. Online Dual-Domain Spectral Branch & Adaptive Gated Residual Fusion (SF3 / SF3_SpJEPA / SF3_NoJEPA)
+        # 2b. Principled Orthogonal-Wiener Spectral Branch (NO gate_head MLP, NO heuristic band masks!)
+        if self.is_ortho_wiener:
+            self.freq_encoder = SpectralEncoder(in_channels=4, hidden_channels=64)
+            self.freq_context_fusion = nn.Sequential(
+                nn.Conv2d(64 + 64 + 1, 64, 3, padding=1),
+                nn.GroupNorm(8, 64),
+                nn.GELU(),
+                nn.Conv2d(64, 64, 3, padding=1),
+                nn.GroupNorm(8, 64),
+                nn.GELU(),
+            )
+            self.freq_residual_head = nn.Sequential(
+                spatial_block(64, 32),
+                nn.Conv2d(32, 1, 1),
+            )
+            nn.init.zeros_(self.freq_residual_head[-1].weight)
+            nn.init.zeros_(self.freq_residual_head[-1].bias)
+
+        # 2c. Legacy SF3 Dual-Domain Spectral Branch & Black-Box Gate
         if self.is_dual_domain:
             self.freq_encoder = SpectralEncoder(in_channels=4, hidden_channels=64)
             self.freq_context_fusion = nn.Sequential(
@@ -309,10 +351,16 @@ class SFJEPAModel(nn.Module):
         )
         self.dct_scale.copy_(scale_map)
 
+    @torch.no_grad()
+    def set_mode_std(self, mode_std: torch.Tensor) -> None:
+        self.mode_std.copy_(mode_std.to(device=self.mode_std.device, dtype=self.mode_std.dtype).clamp_min(1e-3))
+
     def _spectral_input(self, height_2d: torch.Tensor) -> torch.Tensor:
         """Convert [N, 21, 23] height map into standardized 4-channel spectral tensor [N, 4, 21, 23]."""
-        c_norm = (self.dct.dct2d(height_2d) / self.dct_scale).clamp(-15.0, 15.0)
-        coords = self.dct.band_coords.unsqueeze(0).expand(height_2d.size(0), -1, -1, -1)
+        scale = self.mode_std if self.is_ortho_wiener else self.dct_scale
+        coord_buf = self.dct.continuous_coords if self.is_ortho_wiener else self.dct.band_coords
+        c_norm = (self.dct.dct2d(height_2d) / scale).clamp(-15.0, 15.0)
+        coords = coord_buf.unsqueeze(0).expand(height_2d.size(0), -1, -1, -1)
         return torch.cat((c_norm.unsqueeze(1), coords), dim=1)
 
     def decode_with_aux(
@@ -352,6 +400,47 @@ class SFJEPAModel(nn.Module):
         if raw_out.dtype in (torch.bfloat16, torch.float16):
             raw_out = raw_out.float()
             dec_feat = dec_feat.float()
+
+        if self.is_ortho_wiener:
+            raw_h, raw_logvar, raw_sup = raw_out.unbind(1)
+            h_spatial = raw_h.tanh() - 0.5
+            # Bound log(sigma_sp^2) symmetrically within +-6 nats around Nyquist half-cell log(sigma_0^2)
+            logvar_sp = raw_logvar.clamp(LOG_SIGMA0_SQ - 6.0, LOG_SIGMA0_SQ + 6.0)
+            # Closed-form Spatial Wiener Gain: K(x) = sigma_sp^2 / (sigma_sp^2 + sigma_0^2) == sigmoid(s - log(sigma_0^2))
+            wiener_gain = torch.sigmoid(logvar_sp - LOG_SIGMA0_SQ)
+
+            coarse_norm, coarse_valid = bev_flat[:, 0], bev_flat[:, 1]
+            coarse_h = coarse_norm - 0.5
+            online_h_for_dct = torch.where(coarse_valid > 0.5, coarse_h, h_spatial.detach())
+            spec_in = self._spectral_input(online_h_for_dct)
+            e_freq_obs = self.freq_encoder(spec_in)
+
+            z_ctx_dct = self.dct.dct2d(lat_flat.float()) / 2.0
+            c_spatial_white = (self.dct.dct2d(h_spatial) / self.mode_std).clamp(-15.0, 15.0).unsqueeze(1)
+            z_freq_ctx = self.freq_context_fusion(torch.cat((z_ctx_dct, e_freq_obs, c_spatial_white), dim=1))
+
+            # Smooth 4th-order Butterworth high-pass shock spectrum (no 0.35 tanh, no binary cutoffs)
+            raw_c_shock = self.freq_residual_head(z_freq_ctx).squeeze(1)
+            c_residual = raw_c_shock * self.mode_std * self.dct.butterworth_high
+            spatial_residual = self.dct.idct2d(c_residual)
+
+            delta_h = wiener_gain * spatial_residual
+            h_unclamped = h_spatial + delta_h
+            h_final = h_unclamped.clamp(LOW, HIGH)
+
+            aux = {
+                "h_spatial": h_spatial.unflatten(0, (b, t)),
+                "h_unclamped": h_unclamped.unflatten(0, (b, t)),
+                "logvar_sp": logvar_sp.unflatten(0, (b, t)),
+                "c_residual": c_residual.unflatten(0, (b, t)),
+                "spatial_residual": spatial_residual.unflatten(0, (b, t)),
+                "delta_h": delta_h.unflatten(0, (b, t)),
+                "gate": wiener_gain.unflatten(0, (b, t)),
+                "z_freq_ctx": z_freq_ctx.unflatten(0, (b, t)),
+                "e_freq_obs": e_freq_obs.unflatten(0, (b, t)),
+            }
+            return h_final.unflatten(0, (b, t)), raw_sup.unflatten(0, (b, t)), aux
+
         raw_h, raw_sup = raw_out.unbind(1)
         h_spatial = raw_h.tanh() - 0.5
 
@@ -406,6 +495,56 @@ class SFJEPAModel(nn.Module):
         if last_only:
             latent, bev = latent[:, -1:], bev[:, -1:]
         return self.decode(latent, bev)
+
+    @staticmethod
+    def _charbonnier(diff: torch.Tensor, eps: float = 0.01) -> torch.Tensor:
+        return torch.sqrt(diff.square() + eps * eps) - eps
+
+    @classmethod
+    def compute_sobolev_w21_loss(
+        cls, estimate: torch.Tensor, target: torch.Tensor, valid: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Threshold-free Discrete Sobolev W^{2,1} Norm: ||e||_rho + 0.5*||grad e||_rho + 0.5*||laplacian e||_rho.
+
+        Zero hand-crafted edge/false-edge/ringing thresholds!
+        - On flat ground & constant slopes (Delta H* == 0): ||Delta e||_rho = ||Delta H_hat||_rho suppresses ringing.
+        - On sharp single-cell steps (Delta H* = [+dh, -dh]): ||Delta e||_rho amplifies step-dipole sharpness 4x over L1.
+        """
+        v = valid.bool()
+        l0 = (cls._charbonnier(estimate - target, eps=0.01) * v).sum() / v.sum().clamp_min(1)
+
+        vx = v[..., 1:] & v[..., :-1]
+        vy = v[..., 1:, :] & v[..., :-1, :]
+        dx_err = (estimate[..., 1:] - estimate[..., :-1]) - (target[..., 1:] - target[..., :-1])
+        dy_err = (estimate[..., 1:, :] - estimate[..., :-1, :]) - (target[..., 1:, :] - target[..., :-1, :])
+        l1 = (
+            (cls._charbonnier(dx_err, eps=0.01) * vx).sum()
+            + (cls._charbonnier(dy_err, eps=0.01) * vy).sum()
+        ) / (vx.sum() + vy.sum()).clamp_min(1)
+
+        vxx = v[..., 2:] & v[..., 1:-1] & v[..., :-2]
+        vyy = v[..., 2:, :] & v[..., 1:-1, :] & v[..., :-2, :]
+        d2x_err = (
+            (estimate[..., 2:] - 2.0 * estimate[..., 1:-1] + estimate[..., :-2])
+            - (target[..., 2:] - 2.0 * target[..., 1:-1] + target[..., :-2])
+        )
+        d2y_err = (
+            (estimate[..., 2:, :] - 2.0 * estimate[..., 1:-1, :] + estimate[..., :-2, :])
+            - (target[..., 2:, :] - 2.0 * target[..., 1:-1, :] + target[..., :-2, :])
+        )
+        l2 = (
+            (cls._charbonnier(d2x_err, eps=0.01) * vxx).sum()
+            + (cls._charbonnier(d2y_err, eps=0.01) * vyy).sum()
+        ) / (vxx.sum() + vyy.sum()).clamp_min(1)
+        return l0, l1, l2
+
+    def compute_per_mode_whitened_spectral_loss(
+        self, estimate: torch.Tensor, gt_filled: torch.Tensor, valid: torch.Tensor
+    ) -> torch.Tensor:
+        """Exact 483-mode Mahalanobis / Whitened Spectral Norm ||Sigma(u,v)^{-1} D(H - H*)||_rho (zero band cutoffs)."""
+        pred_filled = torch.where(valid.bool(), estimate, gt_filled.detach())
+        c_diff_white = (self.dct.dct2d(pred_filled) - self.dct.dct2d(gt_filled.detach())) / self.mode_std
+        return self._charbonnier(c_diff_white, eps=0.25).mean()
 
     @staticmethod
     def compute_gradient_and_edge_losses(
@@ -502,7 +641,92 @@ class SFJEPAModel(nn.Module):
         gt_zero = torch.where(valid_b, gt_clamped, 0.0)
         support, support_valid = support_targets(gt_zero, valid_b)
 
-        # 1. L_height
+        # Principled zero-threshold loss path for SF_OrthoWiener / SF_OrthoWiener_NoJEPA
+        if self.is_ortho_wiener:
+            h_eval = aux["h_unclamped"]
+            l0, l1, l2 = self.compute_sobolev_w21_loss(h_eval, gt_zero, valid_b)
+            # Taylor-series Sobolev W^{2,1} weights: 1.0 * L0 + 0.5 * L1 + 0.5 * L2
+            l_sobolev = l0 + 0.5 * l1 + 0.5 * l2
+
+            with torch.no_grad():
+                gt_filled = fill_invalid_smooth(gt_clamped, valid_b)
+            l_spec_white = self.compute_per_mode_whitened_spectral_loss(h_eval, gt_filled, valid_b)
+
+            # Variance-decoupled Wiener NLL (Itakura-Saito divergence >= 0, Seitzer et al. ICLR 2022)
+            h_sp = aux["h_spatial"]
+            logvar_sp = aux["logvar_sp"]
+            l_sp_base = (self._charbonnier(h_sp - gt_zero, eps=0.01) * valid_b).sum() / valid_b.sum().clamp_min(1)
+            err_sq = ((gt_zero - h_sp.detach()).square() + 2.5e-5)  # floor (0.5 cm)^2
+            is_div = 0.5 * (torch.exp(-logvar_sp) * err_sq + logvar_sp - err_sq.log() - 1.0)
+            l_wiener_var = (is_div * valid_b).sum() / valid_b.sum().clamp_min(1)
+
+            bce = F.binary_cross_entropy_with_logits(logits, support.to(logits.dtype), reduction="none")
+            l_support = (bce * support_valid).sum() / support_valid.sum().clamp_min(1)
+
+            if self.has_spatial_jepa:
+                with torch.no_grad():
+                    norm_gt = torch.where(valid_b, gt_zero + 0.5, 0.0)
+                    target_bev = torch.stack((norm_gt, valid_b.to(norm_gt.dtype)), dim=2)
+                    sp_target = self.target_encoder(target_bev, state)
+                sp_pred = self.predictor(latent.flatten(0, 1)).unflatten(0, latent.shape[:2])
+                l_sp_jepa = F.smooth_l1_loss(sp_pred, sp_target, reduction="none").mean(dim=2)
+                l_sp_jepa = torch.where(valid_b, l_sp_jepa, 0.0).sum() / valid_b.sum().clamp_min(1)
+
+                sp_emb = self.sigreg_projection(latent.flatten(0, 1))
+                sp_emb = sp_emb.unflatten(0, latent.shape[:2])[..., ::4, ::4]
+                sp_emb = sp_emb.permute(1, 0, 3, 4, 2).flatten(1, 3).float()
+                l_sp_sigreg = self.sigreg(sp_emb)
+            else:
+                l_sp_jepa = l0.new_zeros(())
+                l_sp_sigreg = l0.new_zeros(())
+
+            if self.has_freq_jepa:
+                with torch.no_grad():
+                    gt_spec_in = self._spectral_input(gt_filled.flatten(0, 1))
+                    freq_target = self.freq_target_encoder(gt_spec_in).unflatten(0, latent.shape[:2])
+                z_freq_ctx = aux["z_freq_ctx"]
+                freq_pred = self.freq_predictor(z_freq_ctx.flatten(0, 1)).unflatten(0, latent.shape[:2])
+                # Uniform across all 483 modes since mode_std already whitens every mode to unit variance!
+                l_freq_jepa = F.smooth_l1_loss(freq_pred, freq_target)
+
+                f_emb = self.freq_sigreg_projection(aux["e_freq_obs"].flatten(0, 1))
+                f_emb = f_emb.unflatten(0, latent.shape[:2])[..., ::4, ::4]
+                f_emb = f_emb.permute(1, 0, 3, 4, 2).flatten(1, 3).float()
+                l_freq_sigreg = self.sigreg(f_emb)
+            else:
+                l_freq_jepa = l0.new_zeros(())
+                l_freq_sigreg = l0.new_zeros(())
+
+            total = (
+                w.height * l_sobolev
+                + w.frequency_recon * l_spec_white
+                + 0.25 * w.height * l_sp_base
+                + 0.05 * l_wiener_var
+                + w.support * l_support
+                + w.spatial_jepa * l_sp_jepa
+                + w.spatial_sigreg * l_sp_sigreg
+                + w.frequency_jepa * l_freq_jepa
+                + w.frequency_sigreg * l_freq_sigreg
+            )
+            gate = aux["gate"]
+            components = {
+                "L_height": l0.detach(),
+                "L_support": l_support.detach(),
+                "L_spatial_jepa": l_sp_jepa.detach(),
+                "L_spatial_sigreg": l_sp_sigreg.detach(),
+                "L_gradient": l1.detach(),
+                "L_edge": l2.detach(),  # 2nd-order Laplacian curvature norm
+                "L_freq_recon": l_spec_white.detach(),
+                "L_freq_jepa": l_freq_jepa.detach(),
+                "L_freq_sigreg": l_freq_sigreg.detach(),
+                "L_wiener_var": l_wiener_var.detach(),
+                "gate_mean": gate.mean().detach(),
+                "gate_std": gate.std().detach(),
+                "residual_abs_cm": (aux["delta_h"].abs().mean().detach() * 100.0),
+            }
+            return (total, components) if return_components else total
+
+        # 1. L_height (legacy variants)
         if self.variant in ("SF0", "SF0_NoJEPA"):
             residual = torch.where(valid_b, estimate - gt_zero, 0.0)
             l_height = residual.square().sum() / valid_b.sum().clamp_min(1)

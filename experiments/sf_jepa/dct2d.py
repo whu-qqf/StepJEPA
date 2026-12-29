@@ -73,7 +73,21 @@ class SpatialDCT2D(nn.Module):
         band_stack = torch.stack((low.float(), mid.float(), high.float()), dim=0)
         self.register_buffer("band_coords", band_stack)
 
-        # Residual prior suppresses DC (0,0) completely, lightly allows AC-low, preserves mid/high.
+        # Continuous normalized wavevector coordinates (u/(H-1), v/(W-1), radial_freq) — zero binary cutoffs!
+        u_norm = torch.arange(h, dtype=torch.float32) / max(h - 1, 1)
+        v_norm = torch.arange(w, dtype=torch.float32) / max(w - 1, 1)
+        uu, vv = torch.meshgrid(u_norm, v_norm, indexing="ij")
+        cont_coords = torch.stack((uu, vv, radial), dim=0)
+        self.register_buffer("continuous_coords", cont_coords)
+
+        # Smooth 4th-order Butterworth partition of unity: Phi_L + Phi_H == 1, Phi_H(0,0) == 0, C^inf smooth (no sinc ringing)
+        ratio4 = (radial / LOW_CUTOFF).pow(4)
+        phi_h = ratio4 / (1.0 + ratio4)
+        phi_l = 1.0 - phi_h
+        self.register_buffer("butterworth_high", phi_h)
+        self.register_buffer("butterworth_low", phi_l)
+
+        # Legacy SF3 residual prior
         prior = 0.20 * ac_low.float() + 1.0 * mid.float() + 1.0 * high.float()
         self.register_buffer("residual_prior", prior)
 
