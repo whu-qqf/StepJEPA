@@ -196,9 +196,10 @@ class LossWeights:
 
 
 class SFJEPAModel(nn.Module):
-    """Unified implementation of SF0, SF1, SF2, and SF3 (full SF-JEPA)."""
+    """Unified implementation of SF0..SF3 plus strict No-JEPA / Spatial-JEPA-only ablations."""
 
-    VALID_VARIANTS = ("SF0", "SF1", "SF2", "SF3")
+    VALID_VARIANTS = ("SF0_NoJEPA", "SF0", "SF1", "SF2", "SF3_NoJEPA", "SF3_SpJEPA", "SF3")
+    DUAL_DOMAIN_VARIANTS = ("SF3_NoJEPA", "SF3_SpJEPA", "SF3")
 
     def __init__(
         self,
@@ -211,10 +212,13 @@ class SFJEPAModel(nn.Module):
         if variant not in self.VALID_VARIANTS:
             raise ValueError(f"Unknown variant {variant!r}; expected one of {self.VALID_VARIANTS}")
         self.variant = variant
+        self.is_dual_domain = variant in self.DUAL_DOMAIN_VARIANTS
+        self.has_spatial_jepa = variant in ("SF0", "SF1", "SF2", "SF3_SpJEPA", "SF3")
+        self.has_freq_jepa = variant == "SF3"
         self.weights = weights or LossWeights()
         self.ema_tau = ema_tau
 
-        # 1. Shared Context Encoder & Spatial Decoder (100% parameter-compatible with BEV-SRU)
+        # 1. Shared Context Encoder & Spatial Decoder (initialized FIRST so step-0 weights match identically across JEPA/NoJEPA)
         self.encoder = SharedBEVSRUEncoder(warp=True)
         self.refiner = Refiner()
         self.dct = SpatialDCT2D(GRID_H, GRID_W)
@@ -232,18 +236,9 @@ class SFJEPAModel(nn.Module):
         ).clamp_min(1e-4)
         self.register_buffer("dct_scale", scale_map)
 
-        # 2. Spatial JEPA (present in SF0, SF1, SF2, SF3)
-        self.target_encoder = deepcopy(self.encoder).requires_grad_(False)
-        self.predictor = nn.Sequential(spatial_block(64, 64), nn.Conv2d(64, 64, 3, padding=1))
-        self.sigreg = SIGReg(num_proj=128)
-        self.sigreg_projection = nn.Conv2d(64, 64, 1)
-
-        # 3 & 4. Frequency JEPA + Adaptive Gated Residual Fusion (SF3 only)
-        if variant == "SF3":
+        # 2. Online Spectral Branch & Adaptive Gated Residual Fusion (identical step-0 RNG order across SF3 / SF3_SpJEPA / SF3_NoJEPA)
+        if self.is_dual_domain:
             self.freq_encoder = SpectralEncoder(in_channels=4, hidden_channels=64)
-            self.freq_target_encoder = deepcopy(self.freq_encoder).requires_grad_(False)
-
-            # Project shared spatial-temporal context DCT + online spectral features -> Z_freq_ctx
             self.freq_context_fusion = nn.Sequential(
                 nn.Conv2d(64 + 64 + 1, 64, 3, padding=1),
                 nn.GroupNorm(8, 64),
@@ -252,32 +247,38 @@ class SFJEPAModel(nn.Module):
                 nn.GroupNorm(8, 64),
                 nn.GELU(),
             )
-            # Training-only latent predictor for Frequency JEPA
-            self.freq_predictor = nn.Sequential(
-                spatial_block(64, 64),
-                nn.Conv2d(64, 64, 3, padding=1),
-            )
-            self.freq_sigreg_projection = nn.Conv2d(64, 64, 1)
-
-            # Decode signed DCT residual coefficients C_residual (mid/high frequency focused)
             self.freq_residual_head = nn.Sequential(
                 spatial_block(64, 32),
                 nn.Conv2d(32, 1, 1),
             )
-            # Zero-init ONLY the final 1x1 conv of C_residual so initial correction == 0.0
             nn.init.zeros_(self.freq_residual_head[-1].weight)
             nn.init.zeros_(self.freq_residual_head[-1].bias)
 
-            # Adaptive spatial Gate conditioned on context, spatial decoder features, and coarse BEV+visibility
             self.gate_head = nn.Sequential(
                 nn.Conv2d(64 + 32 + 2, 32, 3, padding=1),
                 nn.GroupNorm(8, 32),
                 nn.GELU(),
                 nn.Conv2d(32, 1, 1),
             )
-            # Initialize Gate bias to -1.0 (sigmoid(-1.0) ~= 0.2689 > 0) to guarantee non-zero step-0 gradient!
             nn.init.normal_(self.gate_head[-1].weight, mean=0.0, std=0.01)
             nn.init.constant_(self.gate_head[-1].bias, -1.0)
+
+        # 3. Training-only Spatial JEPA modules (initialized AFTER all online inference parameters)
+        if self.has_spatial_jepa or self.has_freq_jepa:
+            self.sigreg = SIGReg(num_proj=128)
+        if self.has_spatial_jepa:
+            self.target_encoder = deepcopy(self.encoder).requires_grad_(False)
+            self.predictor = nn.Sequential(spatial_block(64, 64), nn.Conv2d(64, 64, 3, padding=1))
+            self.sigreg_projection = nn.Conv2d(64, 64, 1)
+
+        # 4. Training-only Frequency JEPA modules (SF3 only)
+        if self.has_freq_jepa:
+            self.freq_target_encoder = deepcopy(self.freq_encoder).requires_grad_(False)
+            self.freq_predictor = nn.Sequential(
+                spatial_block(64, 64),
+                nn.Conv2d(64, 64, 3, padding=1),
+            )
+            self.freq_sigreg_projection = nn.Conv2d(64, 64, 1)
 
     @torch.no_grad()
     def set_band_std(self, low_std: float, mid_std: float, high_std: float, dc_std: float | None = None) -> None:
@@ -316,7 +317,7 @@ class SFJEPAModel(nn.Module):
             "h_spatial": h_spatial.unflatten(0, (b, t)),
         }
 
-        if self.variant != "SF3":
+        if not self.is_dual_domain:
             return h_spatial.unflatten(0, (b, t)), raw_sup.unflatten(0, (b, t)), aux
 
         # SF3 online spectral pathway (strictly uses online inputs: coarse BEV + H_spatial + Z_context; NO GT!)
@@ -460,7 +461,7 @@ class SFJEPAModel(nn.Module):
         support, support_valid = support_targets(gt_zero, valid_b)
 
         # 1. L_height
-        if self.variant == "SF0":
+        if self.variant in ("SF0", "SF0_NoJEPA"):
             residual = torch.where(valid_b, estimate - gt_zero, 0.0)
             l_height = residual.square().sum() / valid_b.sum().clamp_min(1)
         else:
@@ -471,19 +472,23 @@ class SFJEPAModel(nn.Module):
         bce = F.binary_cross_entropy_with_logits(logits, support.to(logits.dtype), reduction="none")
         l_support = (bce * support_valid).sum() / support_valid.sum().clamp_min(1)
 
-        # 2. L_spatial_jepa + anti-collapse SIGReg
-        with torch.no_grad():
-            norm_gt = torch.where(valid_b, gt_zero + 0.5, 0.0)
-            target_bev = torch.stack((norm_gt, valid_b.to(norm_gt.dtype)), dim=2)
-            sp_target = self.target_encoder(target_bev, state)
-        sp_pred = self.predictor(latent.flatten(0, 1)).unflatten(0, latent.shape[:2])
-        l_sp_jepa = F.smooth_l1_loss(sp_pred, sp_target, reduction="none").mean(dim=2)
-        l_sp_jepa = torch.where(valid_b, l_sp_jepa, 0.0).sum() / valid_b.sum().clamp_min(1)
+        # 2. L_spatial_jepa + anti-collapse SIGReg (disabled in *_NoJEPA variants)
+        if self.has_spatial_jepa:
+            with torch.no_grad():
+                norm_gt = torch.where(valid_b, gt_zero + 0.5, 0.0)
+                target_bev = torch.stack((norm_gt, valid_b.to(norm_gt.dtype)), dim=2)
+                sp_target = self.target_encoder(target_bev, state)
+            sp_pred = self.predictor(latent.flatten(0, 1)).unflatten(0, latent.shape[:2])
+            l_sp_jepa = F.smooth_l1_loss(sp_pred, sp_target, reduction="none").mean(dim=2)
+            l_sp_jepa = torch.where(valid_b, l_sp_jepa, 0.0).sum() / valid_b.sum().clamp_min(1)
 
-        sp_emb = self.sigreg_projection(latent.flatten(0, 1))
-        sp_emb = sp_emb.unflatten(0, latent.shape[:2])[..., ::4, ::4]
-        sp_emb = sp_emb.permute(1, 0, 3, 4, 2).flatten(1, 3).float()
-        l_sp_sigreg = self.sigreg(sp_emb)
+            sp_emb = self.sigreg_projection(latent.flatten(0, 1))
+            sp_emb = sp_emb.unflatten(0, latent.shape[:2])[..., ::4, ::4]
+            sp_emb = sp_emb.permute(1, 0, 3, 4, 2).flatten(1, 3).float()
+            l_sp_sigreg = self.sigreg(sp_emb)
+        else:
+            l_sp_jepa = l_height.new_zeros(())
+            l_sp_sigreg = l_height.new_zeros(())
 
         total = (
             w.height * l_height
@@ -507,16 +512,16 @@ class SFJEPAModel(nn.Module):
             "residual_abs_cm": l_height.new_zeros(()),
         }
 
-        # 5 & 6. L_gradient + L_edge (SF1, SF2, SF3)
-        if self.variant in ("SF1", "SF2", "SF3"):
+        # 5 & 6. L_gradient + L_edge (SF1, SF2, SF3_NoJEPA, SF3_SpJEPA, SF3)
+        if self.variant in ("SF1", "SF2", *self.DUAL_DOMAIN_VARIANTS):
             l_grad, l_edge = self.compute_gradient_and_edge_losses(estimate, gt_zero, valid_b)
             total = total + w.gradient * l_grad + w.edge * l_edge
             components["L_gradient"] = l_grad.detach()
             components["L_edge"] = l_edge.detach()
 
-        # 4. L_frequency_reconstruction (SF2, SF3)
+        # 4. L_frequency_reconstruction (SF2, SF3_NoJEPA, SF3_SpJEPA, SF3)
         gt_filled = None
-        if self.variant in ("SF2", "SF3"):
+        if self.variant in ("SF2", *self.DUAL_DOMAIN_VARIANTS):
             with torch.no_grad():
                 gt_filled = fill_invalid_smooth(gt_clamped, valid_b)
             l_freq_rec, band_stats = self.compute_frequency_recon_loss(estimate, gt_filled, valid_b)
@@ -524,15 +529,21 @@ class SFJEPAModel(nn.Module):
             components["L_freq_recon"] = l_freq_rec.detach()
             components.update(band_stats)
 
-        # 3. L_frequency_jepa + dual-domain spatial consistency (SF3)
-        if self.variant == "SF3":
-            assert gt_filled is not None
-            # Keep H_spatial anchored too so spatial branch never degenerates when residual branch is active
+        # Dual-domain spatial branch anchor + Gate/Residual telemetry (SF3_NoJEPA, SF3_SpJEPA, SF3)
+        if self.is_dual_domain:
             h_sp = aux["h_spatial"]
             h_sp_err = F.smooth_l1_loss(h_sp, gt_zero, reduction="none", beta=0.02)
             l_h_sp_aux = torch.where(valid_b, h_sp_err, 0.0).sum() / valid_b.sum().clamp_min(1)
             total = total + 0.25 * w.height * l_h_sp_aux
 
+            gate = aux["gate"]
+            components["gate_mean"] = gate.mean().detach()
+            components["gate_std"] = gate.std().detach()
+            components["residual_abs_cm"] = (aux["delta_h"].abs().mean().detach() * 100.0)
+
+        # 3. L_frequency_jepa (SF3 only; strictly disabled in SF3_NoJEPA and SF3_SpJEPA)
+        if self.has_freq_jepa:
+            assert gt_filled is not None
             with torch.no_grad():
                 gt_spec_in = self._spectral_input(gt_filled.flatten(0, 1))
                 freq_target = self.freq_target_encoder(gt_spec_in).unflatten(0, latent.shape[:2])
@@ -540,36 +551,30 @@ class SFJEPAModel(nn.Module):
             z_freq_ctx = aux["z_freq_ctx"]
             freq_pred = self.freq_predictor(z_freq_ctx.flatten(0, 1)).unflatten(0, latent.shape[:2])
 
-            # Weight mid & high frequency coordinates higher in latent alignment
             freq_w = (
                 0.5 * self.dct.low_mask + 1.0 * self.dct.mid_mask + 1.5 * self.dct.high_mask
             )[None, None, None, :, :]
             freq_diff = F.smooth_l1_loss(freq_pred, freq_target, reduction="none").mean(dim=2, keepdim=True)
             l_freq_jepa = (freq_diff * freq_w).mean()
 
-            # Anti-collapse SIGReg on online frequency encoder & fused frequency context
             f_emb = self.freq_sigreg_projection(aux["e_freq_obs"].flatten(0, 1))
             f_emb = f_emb.unflatten(0, latent.shape[:2])[..., ::4, ::4]
             f_emb = f_emb.permute(1, 0, 3, 4, 2).flatten(1, 3).float()
             l_freq_sigreg = self.sigreg(f_emb)
 
             total = total + w.frequency_jepa * l_freq_jepa + w.frequency_sigreg * l_freq_sigreg
-
-            gate = aux["gate"]
             components["L_freq_jepa"] = l_freq_jepa.detach()
             components["L_freq_sigreg"] = l_freq_sigreg.detach()
-            components["gate_mean"] = gate.mean().detach()
-            components["gate_std"] = gate.std().detach()
-            components["residual_abs_cm"] = (aux["delta_h"].abs().mean().detach() * 100.0)
             components["freq_target_std"] = freq_target.std().detach()
 
         return (total, components) if return_components else total
 
     @torch.no_grad()
     def update_ema(self) -> None:
-        for target, online in zip(self.target_encoder.parameters(), self.encoder.parameters(), strict=True):
-            target.lerp_(online, self.ema_tau)
-        if self.variant == "SF3":
+        if self.has_spatial_jepa:
+            for target, online in zip(self.target_encoder.parameters(), self.encoder.parameters(), strict=True):
+                target.lerp_(online, self.ema_tau)
+        if self.has_freq_jepa:
             for target, online in zip(self.freq_target_encoder.parameters(), self.freq_encoder.parameters(), strict=True):
                 target.lerp_(online, self.ema_tau)
 

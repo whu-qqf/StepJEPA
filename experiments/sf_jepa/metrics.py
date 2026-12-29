@@ -56,14 +56,91 @@ def count_inference_params_and_macs(model: torch.nn.Module, device: torch.device
     if was_training:
         model.train()
 
-    # Add fixed 2D DCT/IDCT MatMul MACs for SF3 (H*H*W + H*W*W per channel)
+    # Add fixed 2D DCT/IDCT MatMul MACs for dual-domain variants (H*H*W + H*W*W per channel)
     dct_macs = 0
-    if getattr(model, "variant", "") == "SF3":
+    if getattr(model, "is_dual_domain", False) or getattr(model, "variant", "") in ("SF3", "SF3_NoJEPA", "SF3_SpJEPA"):
         per_map = GRID_H * GRID_H * GRID_W + GRID_H * GRID_W * GRID_W
         dct_macs = per_map * (1 + 64 + 1 + 1)
     return {
         "params_M": params / 1e6,
         "macs_M": (macs + dct_macs) / 1e6,
+    }
+
+
+@torch.inference_mode()
+def evaluate_fast_val(
+    model: torch.nn.Module,
+    dataset,
+    device: torch.device,
+    occlusion_percent: int = 0,
+    batch_size: int = 128,
+) -> dict[str, float]:
+    """Fast exact validation pass for per-epoch checkpoint selection (exact match with evaluate_full_metrics['All'])."""
+    was_training = model.training
+    model.eval()
+    rng = torch.Generator().manual_seed(611)
+    val_keys = ("state", "height", "valid", "k", "cq", "mq", "shift")
+    n_val = len(dataset)
+
+    abs_err_cm = 0.0
+    valid_cells = 0.0
+    ret_sum = 0.0
+    ret_cnt = 0.0
+    sup_tp = 0.0
+    sup_fp = 0.0
+    sup_fn = 0.0
+    flat_false = 0.0
+    flat_pairs = 0.0
+
+    for start_idx in range(0, n_val, batch_size):
+        end_idx = min(start_idx + batch_size, n_val)
+        raw_depth = dataset.tensors["depth"][start_idx:end_idx]
+        depth_in = mask_random_half(raw_depth, generator=rng, percent=occlusion_percent) if occlusion_percent > 0 else raw_depth
+        b = {k: dataset.tensors[k][start_idx:end_idx].to(device, non_blocking=True) for k in val_keys}
+        bev_in = bev_for(b, depth_in.to(device, non_blocking=True))
+
+        h_out, sup_out = model(bev_in, b["state"], last_only=True)
+        pred = h_out[:, -1].clamp(LOW, HIGH)
+        logits = sup_out[:, -1]
+        gt = b["height"][..., -23:].clamp(LOW, HIGH)
+        valid = b["valid"][..., -23:].bool()
+
+        abs_err_cm += float(((pred - gt).abs() * 100.0 * valid).sum().item())
+        valid_cells += float(valid.sum().item())
+
+        vx = valid[..., 1:] & valid[..., :-1]
+        vy = valid[..., 1:, :] & valid[..., :-1, :]
+        gt_safe = torch.where(valid, gt, 0.0)
+        dx_gt = (gt[..., 1:] - gt[..., :-1]) * vx
+        dx_pred = (pred[..., 1:] - pred[..., :-1]) * vx
+        step_mask = (dx_gt.abs() >= 0.08) & vx
+        signed_ratio = ((dx_pred * dx_gt.sign()) / dx_gt.abs().clamp_min(1e-4)).clamp(0.0, 2.0)
+        ret_sum += float((signed_ratio * step_mask).sum().item()) * 100.0
+        ret_cnt += float(step_mask.sum().item())
+
+        jx = (gt_safe[..., 1:] - gt_safe[..., :-1]).abs() * vx
+        jy = (gt_safe[..., 1:, :] - gt_safe[..., :-1, :]).abs() * vy
+        flat_x = vx & (jx < 0.01)
+        flat_y = vy & (jy < 0.01)
+        false_x = ((pred[..., 1:] - pred[..., :-1]).abs() > 0.03) & flat_x
+        false_y = ((pred[..., 1:, :] - pred[..., :-1, :]).abs() > 0.03) & flat_y
+        flat_false += float((false_x.sum() + false_y.sum()).item())
+        flat_pairs += float((flat_x.sum() + flat_y.sum()).item())
+
+        sup_gt, sup_ok = support_targets(gt_safe, valid)
+        sup_pred = logits > 0.0
+        sup_tp += float((sup_ok & sup_pred & sup_gt).sum().item())
+        sup_fp += float((sup_ok & sup_pred & ~sup_gt).sum().item())
+        sup_fn += float((sup_ok & ~sup_pred & sup_gt).sum().item())
+
+    if was_training:
+        model.train()
+
+    return {
+        "mae_cm": abs_err_cm / max(valid_cells, 1.0),
+        "single_cell_jump_retention_pct": ret_sum / max(ret_cnt, 1.0),
+        "support_iou_pct": 100.0 * sup_tp / max(sup_tp + sup_fp + sup_fn, 1.0),
+        "flat_false_edge_pct": 100.0 * flat_false / max(flat_pairs, 1.0),
     }
 
 
@@ -215,7 +292,8 @@ def evaluate_full_metrics(
     dct = SpatialDCT2D(GRID_H, GRID_W).to(device)
     rng = torch.Generator().manual_seed(611)
 
-    loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, shuffle=False)
+    eval_keys = ("depth", "state", "height", "valid", "historical", "valid_sequence", "k", "cq", "mq", "shift", "run_id")
+    n_data = len(dataset)
     run_names = [r["name"] for r in dataset.runs]
     run_terrains = [n.rsplit("_s", 1)[0] for n in run_names]
 
@@ -268,14 +346,15 @@ def evaluate_full_metrics(
     mid_n = float(dct.mid_mask.sum().item())
     high_n = float(dct.high_mask.sum().item())
 
-    for batch in loader:
-        raw_depth = batch["depth"]
+    for start_idx in range(0, n_data, batch_size):
+        end_idx = min(start_idx + batch_size, n_data)
+        raw_depth = dataset.tensors["depth"][start_idx:end_idx]
         if occlusion_percent > 0:
             depth_in = mask_random_half(raw_depth, generator=rng, percent=occlusion_percent)
         else:
             depth_in = raw_depth
 
-        b = {k: v.to(device) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
+        b = {k: dataset.tensors[k][start_idx:end_idx].to(device, non_blocking=True) for k in eval_keys}
         depth_in = depth_in.to(device)
         bev_in = bev_for(b, depth_in)
         bev_unmasked = bev_for(b, b["depth"])

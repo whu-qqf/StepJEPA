@@ -189,12 +189,12 @@ def test_dataset_split_isolation():
     assert info["test_runs"] > 40
 
 
-@pytest.mark.parametrize("variant", ["SF0", "SF1", "SF2", "SF3"])
+@pytest.mark.parametrize("variant", ["SF0_NoJEPA", "SF0", "SF1", "SF2", "SF3_NoJEPA", "SF3_SpJEPA", "SF3"])
 def test_onnx_export_parity_and_tensorrt_op_compatibility(variant: str):
     torch.manual_seed(11)
     model = SFJEPAModel(variant=variant).eval()
-    # Perturb SF3 residual head slightly so non-zero residual + Gate path is actively exercised in ONNX!
-    if variant == "SF3":
+    # Perturb dual-domain residual head slightly so non-zero residual + Gate path is actively exercised in ONNX!
+    if model.is_dual_domain:
         with torch.no_grad():
             model.freq_residual_head[-1].weight.normal_(0.0, 0.05)
 
@@ -280,3 +280,56 @@ def test_dc_aclow_separation_and_vectorized_step_metrics():
     # Sample 1 (smeared ramp): ~33.3% single-cell jump retention, ~15 cm transition width!
     assert float((prof["ret_sum"][1] / prof["ret_cnt"][1]).item()) == pytest.approx(100.0 / 3.0, rel=1e-3)
     assert float((prof["width_sum"][1] / prof["prof_cnt"][1]).item()) == pytest.approx(15.0, rel=1e-3)
+
+
+def test_nojepa_variants_exact_step0_init_and_zero_jepa_losses():
+    from experiments.sf_jepa.metrics import count_inference_params_and_macs
+
+    torch.manual_seed(7)
+    sf0_nj = SFJEPAModel(variant="SF0_NoJEPA")
+    torch.manual_seed(7)
+    sf0 = SFJEPAModel(variant="SF0")
+    for (n1, p1), (n2, p2) in zip(sf0_nj.encoder.named_parameters(), sf0.encoder.named_parameters(), strict=True):
+        assert n1 == n2 and torch.equal(p1, p2)
+    for (n1, p1), (n2, p2) in zip(sf0_nj.refiner.named_parameters(), sf0.refiner.named_parameters(), strict=True):
+        assert n1 == n2 and torch.equal(p1, p2)
+    assert not hasattr(sf0_nj, "target_encoder")
+
+    torch.manual_seed(7)
+    sf3_nj = SFJEPAModel(variant="SF3_NoJEPA")
+    torch.manual_seed(7)
+    sf3_sp = SFJEPAModel(variant="SF3_SpJEPA")
+    torch.manual_seed(7)
+    sf3 = SFJEPAModel(variant="SF3")
+
+    for mod_name in ("encoder", "refiner", "freq_encoder", "freq_context_fusion", "freq_residual_head", "gate_head"):
+        m_nj = getattr(sf3_nj, mod_name)
+        m_sp = getattr(sf3_sp, mod_name)
+        m_f = getattr(sf3, mod_name)
+        for (_, p1), (_, p2), (_, p3) in zip(
+            m_nj.named_parameters(), m_sp.named_parameters(), m_f.named_parameters(), strict=True
+        ):
+            assert torch.equal(p1, p2) and torch.equal(p2, p3), f"Step-0 weight mismatch in {mod_name}!"
+
+    assert not hasattr(sf3_nj, "target_encoder") and not hasattr(sf3_nj, "freq_target_encoder")
+    assert hasattr(sf3_sp, "target_encoder") and not hasattr(sf3_sp, "freq_target_encoder")
+    assert hasattr(sf3, "target_encoder") and hasattr(sf3, "freq_target_encoder")
+
+    eff_nj = count_inference_params_and_macs(sf3_nj, torch.device("cpu"))
+    eff_sp = count_inference_params_and_macs(sf3_sp, torch.device("cpu"))
+    eff_f = count_inference_params_and_macs(sf3, torch.device("cpu"))
+    assert eff_nj == eff_sp == eff_f
+
+    bev = torch.randn(2, 8, 2, GRID_H, GRID_W)
+    bev[:, :, 1] = (bev[:, :, 1] > 0).float()
+    state = torch.randn(2, 8, 99)
+    gt = torch.randn(2, 8, GRID_H, GRID_W).clamp(-1.2, 0.3)
+    valid = torch.ones(2, 8, GRID_H, GRID_W, dtype=torch.bool)
+
+    for m, exp_sp, exp_fr in ((sf0_nj, False, False), (sf3_nj, False, False), (sf3_sp, True, False), (sf3, True, True)):
+        loss, comps = m.loss(bev, state, gt, valid, return_components=True)
+        assert torch.isfinite(loss)
+        loss.backward()
+        m.update_ema()
+        assert (float(comps["L_spatial_jepa"].item()) > 0.0) == exp_sp
+        assert (float(comps["L_freq_jepa"].item()) > 0.0) == exp_fr

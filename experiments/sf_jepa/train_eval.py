@@ -17,7 +17,7 @@ from torch.utils.data import DataLoader
 
 from .dct2d import GRID_H, GRID_W, SpatialDCT2D, fill_invalid_smooth
 from .dataset_cache import CachedSFDataset, bev_for, mask_random_half, verify_split_isolation
-from .metrics import benchmark_latency_and_memory, count_inference_params_and_macs, evaluate_full_metrics
+from .metrics import benchmark_latency_and_memory, count_inference_params_and_macs, evaluate_fast_val, evaluate_full_metrics
 from .models import BEVInferenceWrapper, LOW, HIGH, LossWeights, SFJEPAModel
 from .test_sf_jepa import TRT_SUPPORTED_OPS
 from .visualize import generate_all_visualizations
@@ -322,7 +322,8 @@ def train_single_variant(
 
     rng_mask = torch.Generator().manual_seed(711)
     rng_order = torch.Generator().manual_seed(7)
-    loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, generator=rng_order, drop_last=False)
+    train_keys = ("depth", "state", "height_sequence", "valid_sequence", "k", "cq", "mq", "shift")
+    n_train = len(train_ds)
 
     ckpt_dir = out_root / "checkpoints" / variant
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -341,14 +342,17 @@ def train_single_variant(
             if device.type == "cuda":
                 torch.cuda.reset_peak_memory_stats(device)
 
-            for step, batch in enumerate(loader, start=1):
+            perm = torch.randperm(n_train, generator=rng_order)
+            for step, start_idx in enumerate(range(0, n_train, batch_size), start=1):
                 if smoke_steps > 0 and step > smoke_steps:
                     break
-                masked = mask_random_half(batch["depth"], generator=rng_mask)
+                idx = perm[start_idx : start_idx + batch_size]
+                raw_depth = train_ds.tensors["depth"][idx]
+                masked = mask_random_half(raw_depth, generator=rng_mask)
                 chosen = torch.rand(len(masked), generator=rng_mask) < 0.5
-                depth = torch.where(chosen[:, None, None, None, None], masked, batch["depth"])
-                b = {k: (v.to(device) if isinstance(v, torch.Tensor) else v) for k, v in batch.items()}
-                bev = bev_for(b, depth.to(device))
+                depth = torch.where(chosen[:, None, None, None, None], masked, raw_depth)
+                b = {k: train_ds.tensors[k][idx].to(device, non_blocking=True) for k in train_keys if k != "depth"}
+                bev = bev_for(b, depth.to(device, non_blocking=True))
                 gt = b["height_sequence"][..., -23:]
                 valid = b["valid_sequence"][..., -23:]
 
@@ -411,9 +415,9 @@ def train_single_variant(
                 best_epoch = epoch
                 break
 
-            # Fast validation under 0% and 50% occlusion
-            val0 = evaluate_full_metrics(model, val_ds, device, occlusion_percent=0, batch_size=128)["All"]
-            val50 = evaluate_full_metrics(model, val_ds, device, occlusion_percent=50, batch_size=128)["All"]
+            # Fast exact validation under 0% and 50% occlusion
+            val0 = evaluate_fast_val(model, val_ds, device, occlusion_percent=0, batch_size=128)
+            val50 = evaluate_fast_val(model, val_ds, device, occlusion_percent=50, batch_size=128)
             val_score = 0.5 * (val0["mae_cm"] + val50["mae_cm"])
             val_rec = {
                 "variant": variant,
@@ -477,13 +481,18 @@ def main() -> None:
     parser.add_argument("--warm-start", action="store_true")
     parser.add_argument("--skip-eval", action="store_true")
     parser.add_argument("--eval-only", action="store_true")
-    parser.add_argument("--variants", nargs="+", default=["SF0", "SF1", "SF2", "SF3"])
+    parser.add_argument(
+        "--variants",
+        nargs="+",
+        default=["SF0_NoJEPA", "SF0", "SF1", "SF2", "SF3_NoJEPA", "SF3_SpJEPA", "SF3"],
+    )
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path("/workspace/superlocomotion/migrated_workspace/sf_jepa"),
     )
     args = parser.parse_args()
+    torch.set_num_threads(4)
 
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
     gpu_info = check_gpu_safety(device)
@@ -492,7 +501,7 @@ def main() -> None:
     split_info = verify_split_isolation()
     print("[SPLIT ISOLATION]", split_info, flush=True)
 
-    run_tag = args.mode if args.mode != "short_ablation" else f"short_ablation_ep{args.epochs}"
+    run_tag = args.mode if args.mode == "smoke" else f"{args.mode}_ep{args.epochs}"
     run_dir = args.output_dir / run_tag
     run_dir.mkdir(parents=True, exist_ok=True)
     calib_path = run_dir / "calibration.json"
