@@ -1,4 +1,4 @@
-# SF-JEPA Phase 4 Formal 50-Epoch Training, Complete Ablation & Principled Zero-Threshold `SF_OrthoWiener` Report
+# SF-JEPA Phase 4 Formal 50-Epoch Training, Complete Ablation & `SF_OrthoWiener` Technical Report
 
 - **Date**: 2026-12-29
 - **Branch**: `experiment-sf-jepa`
@@ -11,36 +11,36 @@
 
 All 10 trained variants share identical `seed=7`, `epochs=50` (`52,100` gradient updates), `batch_size=32`, `AdamW (lr=4e-4 → 4e-5 cosine, wd=1e-4)`, identical batch permutations (`rng_order=7`), and identical 50% random occlusion masks (`rng_mask=711`):
 
-| Model | Online Arch (`Params / MACs / GPU ms`) | Spatial JEPA | Freq JEPA | Decoder Domain & Mathematical Formulation | Best Val Ep | Best Val MAE Avg (cm) | 400-Frame ONNX Replay Max Err (H / S) |
+| Model | Online Arch (`Params / MACs / GPU ms`) | Spatial JEPA | Freq JEPA | Decoder Domain & Formulation | Best Val Ep | Best Val MAE Avg (cm) | 400-Frame ONNX Replay Max Err (H / S) |
 |---|---|---:|---:|---|---:|---:|---|
 | **`Frozen_BEV_SRU_47ep`** | Spatial U-Net (`0.224M / 169.8M / 3.75ms`) | ✅ (47ep prod) | ❌ | Spatial-only (`MSE + Support`) | — | — | Deployed reference (`010763d3...`) |
 | **`SF0_NoJEPA`** | Spatial U-Net (`0.224M / 169.8M / 2.43ms`) | ❌ | ❌ | Spatial-only (`MSE + Support`) | 9/50 | `4.467` | `3.58e-7` / `5.96e-7` |
 | **`SF0`** | Spatial U-Net (`0.224M / 169.8M / 3.17ms`) | ✅ | ❌ | Spatial-only (`MSE + Support`) | 20/50 | `4.427` | `4.17e-7` / `1.01e-6` |
-| **`SF1`** | Spatial U-Net (`0.224M / 169.8M / 3.31ms`) | ✅ | ❌ | Spatial-only (`SmoothL1 + Grad + Heuristic Edge + Support`) | 9/50 | `4.018` | `6.56e-7` / `7.15e-7` |
+| **`SF1`** | Spatial U-Net (`0.224M / 169.8M / 3.31ms`) | ✅ | ❌ | Spatial-only (`SmoothL1 + Grad + Piecewise Edge + Support`) | 9/50 | `4.018` | `6.56e-7` / `7.15e-7` |
 | **`SF2`** | Spatial U-Net (`0.224M / 169.8M / 3.36ms`) | ✅ | ❌ | Spatial-only (`SF1 + 3-Band 2D DCT Recon`) | 9/50 | `4.055` | `7.15e-7` / `1.19e-6` |
 | **`SF_FreqOnly`** | Pure Spectral (`0.439M / 330.0M / 3.14ms`) | ❌ | ✅ | Frequency-only `IDCT(C_pred)` (No Spatial U-Net, No Gate) | 10/50 | `4.512` | `7.75e-7` / `2.03e-6` |
 | **`SF3_NoJEPA`** | Dual-Domain MLP-Gated (`0.417M / 263.7M / 4.31ms`) | ❌ | ❌ | Dual-Domain (`SF2 + Anchor + MLP Gate`, Pure Supervised) | 13/50 | `3.827` | `8.94e-7` / `1.73e-6` |
 | **`SF3_SpJEPA`** | Dual-Domain MLP-Gated (`0.417M / 263.7M / 4.28ms`) | ✅ | ❌ | Dual-Domain (`SF3` without Freq-JEPA) | 20/50 | `3.733` | `1.01e-6` / `2.86e-6` |
-| **`SF3` (Full SF-JEPA)** | Dual-Domain MLP-Gated (`0.417M / 263.7M / 3.49ms`) | ✅ | ✅ | Dual-Domain (`Heuristic Edge + 3-Band DCT + MLP Gate`) | 27/50 | **`3.696`** | `7.75e-7` / `2.03e-6` |
-| **`SF_OrthoWiener_NoJEPA`** | **Closed-Form Wiener (`0.388M / 250.0M / 3.02ms`)** | **❌** | **❌** | **Zero-Threshold Butterworth + Closed-Form Wiener $K(x)$ + Sobolev $W^{2,1}$** | **22/50** | **`3.750`** | **`4.77e-7` / `1.67e-6`** |
-| **`SF_OrthoWiener`** | **Closed-Form Wiener (`0.388M / 250.0M / 2.74ms`)** | **✅** | **✅** | **Zero-Threshold Ortho-Wiener + 483-Mode Whitened Dual JEPA** | **22/50** | **`3.835`** | **`4.77e-7` / `1.73e-6`** |
+| **`SF3` (Full SF-JEPA)** | Dual-Domain MLP-Gated (`0.417M / 263.7M / 3.49ms`) | ✅ | ✅ | Dual-Domain (`Piecewise Edge + 3-Band DCT + MLP Gate`) | 27/50 | **`3.696`** | `7.75e-7` / `2.03e-6` |
+| **`SF_OrthoWiener_NoJEPA`** | **Wiener-Inspired Dual (`0.388M / 250.0M / 3.02ms`)** | **❌** | **❌** | **Butterworth Partition + Wiener-Inspired Gain $K(x)$ + Sobolev $W^{2,1}$** | **22/50** | **`3.750`** | **`4.77e-7` / `1.67e-6`** |
+| **`SF_OrthoWiener`** | **Wiener-Inspired Dual (`0.388M / 250.0M / 2.74ms`)** | **✅** | **✅** | **Butterworth + Wiener-Inspired Gain + Per-Mode RMS-Normalized Dual JEPA** | **22/50** | **`3.835`** | **`4.77e-7` / `1.73e-6`** |
 
 ---
 
-## 2. Mathematical Formulation of Zero-Threshold `SF_OrthoWiener`
+## 2. Mathematical Formulation of `SF_OrthoWiener`
 
-To eliminate every hand-crafted threshold in `SF3` (`3.5 cm` / `1.2 cm` / `1.5 cm` piecewise `L_edge`, `0.25 / 0.60` binary DCT band masks, `0.35 tanh` residual clamp, and the `28,320`-parameter black-box `gate_head` MLP), `SF_OrthoWiener` derives the architecture and objective from four mathematical principles:
+`SF_OrthoWiener` replaces the piecewise `L_edge` step thresholds (`3.5 cm`, `1.2 cm`, `1.5 cm`), binary DCT band masks (`0.25 / 0.60`), `0.35 tanh` residual clamp, and the `28,320`-parameter `gate_head` MLP in `SF3` with four structured components (retaining fixed structural hyperparameters such as Butterworth order $n=4$, cutoff $\omega_c=0.25$, reference scale $\sigma_0=2.5\text{ cm}$, Charbonnier smoothing $\epsilon$, and loss weights):
 
-1. **483-Mode Exact Empirical Spectral Whitening**:
-   - Precomputes the exact $21 \times 23$ diagonal standard-deviation operator $\Sigma(u,v) = \operatorname{Std}_{\text{train}}[(\mathbf{D}H^*)(u,v)]$ (`[0.02075, 18.0941]`) and feeds continuous wavevector coordinates $\big(\frac{u}{H-1}, \frac{v}{W-1}, \|\omega\|\big)$ instead of binary band indicator masks.
-2. **$C^\infty$ 4th-Order Butterworth Spectral Partition of Unity**:
-   - Decomposes terrain into low-pass trend and high-pass shock subspaces via $\Phi_L(\omega) + \Phi_H(\omega) \equiv 1$, $\Phi_H(\omega) = \frac{(\|\omega\|/\omega_c)^4}{1 + (\|\omega\|/\omega_c)^4}$ ($\Phi_H(0,0)=0$), avoiding discontinuous frequency boxcar sinc ringing:
-   $$C_{\text{res}}(u,v) = \Phi_H(u,v)\,\Sigma(u,v)\,\widehat{C}_{\text{shock}}(u,v), \qquad r_{\text{freq}}(x) = \mathbf{D}^\top C_{\text{res}}.$$
-3. **Closed-Form Spatial Wiener Gain (Zero `gate_head` MLP)**:
-   - Because spatial visibility projection $M_t(x)$ and global cosine basis $\mathbf{D}$ do not commute ($[M_t, \mathbf{D}] \neq 0$), spatial U-Net outputs $(\mu_{\text{sp}}(x), s(x)=\log\sigma_{\text{sp}}^2(x))$ trained with variance-decoupled Itakura–Saito divergence (Seitzer et al., ICLR 2022), yielding the exact minimum-MSE Wiener gain against the Nyquist half-cell grid localization floor $\sigma_0 = \Delta x / 2 = 2.5\text{ cm}$:
+1. **483-Mode Empirical Per-Mode RMS Spectral Normalization**:
+   - Precomputes the $21 \times 23$ per-mode empirical root-mean-square (RMS) scale $S_{\text{rms}}(u,v) = \sqrt{\mathbb{E}_{\text{train}}[(\mathbf{D}H^*)(u,v)^2]}$ (`[0.02075, 18.0941]`, stored as `mode_std_21x23.pt`) on the training split and concatenates continuous normalized wavevector coordinates $\big(\frac{u}{H-1}, \frac{v}{W-1}, \|\omega\|\big)$. Because $S_{\text{rms}}(u,v)$ uses uncentered second moments and diagonal per-mode scaling without off-diagonal cross-mode covariance inversion, it performs per-mode RMS energy normalization rather than exact statistical whitening.
+2. **Smooth 4th-Order Butterworth Spectral Partition of Unity**:
+   - Decomposes the 2D DCT spectrum via $\Phi_L(\omega) + \Phi_H(\omega) \equiv 1$, $\Phi_H(\omega) = \frac{(\|\omega\|/\omega_c)^4}{1 + (\|\omega\|/\omega_c)^4}$ ($\omega_c = 0.25$, $\Phi_H(0,0)=0$), avoiding hard boxcar frequency truncation:
+   $$C_{\text{res}}(u,v) = \Phi_H(u,v)\,S_{\text{rms}}(u,v)\,\widehat{C}_{\text{shock}}(u,v), \qquad r_{\text{freq}}(x) = \mathbf{D}^\top C_{\text{res}}.$$
+3. **Wiener-Inspired Adaptive Spatial Gain (No Separate `gate_head` MLP)**:
+   - Because spatial visibility projection $M_t(x)$ and the global 2D cosine basis $\mathbf{D}$ do not commute ($[M_t, \mathbf{D}] \neq 0$), the spatial U-Net outputs $(\mu_{\text{sp}}(x), s(x)=\log\sigma_{\text{sp}}^2(x))$ supervised via a variance-decoupled Itakura–Saito loss (with $(0.5\text{ cm})^2$ variance floor and $\pm 6\text{ nat}$ log-variance clamp around $\log\sigma_0^2$). Using $\sigma_0 = \Delta x / 2 = 2.5\text{ cm}$ as a fixed reference variance scale (chosen by grid-resolution intuition rather than a proven vertical observation-noise standard deviation), we define the **Wiener-inspired adaptive gain**:
    $$K(x) = \frac{\sigma_{\text{sp}}^2(x)}{\sigma_{\text{sp}}^2(x) + \sigma_0^2} \equiv \operatorname{sigmoid}\!\big(s(x) - \log \sigma_0^2\big), \qquad \widehat{H}(x) = \mu_{\text{sp}}(x) + K(x)\,r_{\text{freq}}(x).$$
-4. **Threshold-Free Discrete Sobolev $W^{2,1}$ + Per-Mode Mahalanobis Norm**:
-   $$\mathcal{L}_{\text{Sobolev}}(e) = \|e\|_\rho + \tfrac{1}{2}\|\nabla e\|_\rho + \tfrac{1}{2}\|\Delta e\|_\rho, \qquad \mathcal{L}_{\text{Mahalanobis}}(e) = \big\|\Sigma^{-1}\mathbf{D}(H - H^*)\big\|_\rho.$$
+4. **Discrete Sobolev $W^{2,1}$ + Per-Mode RMS-Normalized Spectral Loss**:
+   $$\mathcal{L}_{\text{Sobolev}}(e) = \|e\|_{\rho,\epsilon=0.01} + \tfrac{1}{2}\|\nabla e\|_{\rho,\epsilon=0.01} + \tfrac{1}{2}\|\Delta e\|_{\rho,\epsilon=0.01}, \qquad \mathcal{L}_{\text{spec}}(e) = \big\|S_{\text{rms}}^{-1}\mathbf{D}(H - H^*)\big\|_{\rho,\epsilon=0.25}.$$
 
 ---
 
@@ -109,15 +109,15 @@ To eliminate every hand-crafted threshold in `SF3` (`3.5 cm` / `1.2 cm` / `1.5 c
 
 ---
 
-## 5. Core Mathematical & Empirical Insights
+## 5. Core Empirical & Geometric Takeaways
 
-1. **Closed-Form Spatial Wiener Gain Spontaneously Replaces the Black-Box Gate MLP (`0.388M` vs `0.417M` Params)**:
-   - Deleting `gate_head` (`-28.3k` params, `-13.6M` MACs, `-22%` GPU latency) and setting $K(x) = \operatorname{sigmoid}(\log\sigma_{\text{sp}}^2(x) - \log(\Delta x/2)^2)$ causes spatial gating to emerge purely from uncertainty calibration (`sf_jepa_10panel_upstairs_occ0.png` & `sf_jepa_10panel_flat_occ0.png` Panel `10b`): $K(x)$ closes to **`0.03–0.21` on flat ground and visible stair treads**, and opens to **`0.80–0.98` strictly along diagonal stair risers and unobserved occlusion boundaries**.
-2. **Smooth Butterworth Partition + Sobolev $W^{2,1}$ Eliminates Gibbs Ringing & Sets New Best Stair/Global MAE**:
-   - `SF_OrthoWiener` / `SF_OrthoWiener_NoJEPA` achieve the **lowest global MAE (`3.957 / 5.034 cm`)**, **lowest 50%-occ `Train` MAE (`3.276 cm`)**, **lowest `Upstairs` MAE (`2.611 / 3.317 cm`)**, **lowest `Downstairs` MAE (`2.449 / 3.284 cm`)**, **2.3× lower stair overshoot than `SF3` (`0.45 cm` vs `1.02 cm`, even lower than over-smoothed `Frozen_BEV_SRU` `0.55 cm`)**, **`-31%` to `-40%` lower Laplacian ringing (`0.93 / 0.83 cm`)**, **lowest false-edge rate (`7.48% / 7.43%` All; `6.56%` stair treads)**, and **lowest temporal jitter (`1.18–1.24 cm`)**.
-3. **Differential-Geometric Root Cause of the Single-Cell Sharpness Trade-Off (`41.5–44.2%` vs `SF3` `54.4%` vs `Frozen` `24.1%`)**:
-   - Why does uniform 2D Sobolev $W^{2,1}(\Omega; dx)$ land at `41.5–44.2%` single-cell jump retention (`+17–20 pp` above `Frozen_BEV_SRU` `24.1%`, with `0.45 cm` ultra-clean overshoot) while `SF3` reaches `54.4%` (`1.02 cm` overshoot)?
-   - **Horizontal Projection Foreshortening ($dx$ vs 3D Riemannian Surface Measure $ds^2$)**: On a 2D BEV grid, horizontal treads occupy `~91%` of cells while vertical stair risers project onto a 1D jump set (`<9%` of cells) foreshortened by $\cos\theta \to 0$. On the 3D terrain graph $\mathcal{M} = \{(x,y,H^*(x,y)) \subset \mathbb{R}^3\}$, the induced Riemannian metric density is:
-     $$g(x) = \frac{ds^2}{dx^2} = 1 + \left\|\frac{\delta H^*(x)}{\Delta x}\right\|^2 = \sec^2\theta(x)$$
-     which has **zero free thresholds** ($\Delta x = 5\text{ cm}$ is the physical grid cell size) and naturally weights flat treads at $1.00$, $45^\circ$ slopes at $2.00$, and $10\text{–}12\text{ cm}$ vertical risers at $1 + (10/5)^2 = \mathbf{5.00}$ to $1 + (12/5)^2 = \mathbf{6.76}$. Thus `SF3`'s empirical `5×` edge weight was mathematically a piecewise step approximation to the **3D Riemannian arc-length metric $\sec^2\theta$**.
-   - Consequently, **both `SF3` (maximum riser jump retention `54.4%`, narrowest `TransW = 7.70 cm`) and `SF_OrthoWiener` (zero magic thresholds, smallest `0.388M` footprint, lowest stair MAE `2.61 / 3.32 cm`, lowest overshoot `0.45 cm` & ringing `0.83 cm`)** are delivered side-by-side on the Pareto frontier for downstream MuJoCo / Isaac closed-loop stair policy tests.
+1. **Wiener-Inspired Adaptive Spatial Gain Replaces the Separate Gate MLP (`0.388M` vs `0.417M` Params)**:
+   - Removing `gate_head` (`-28.3k` params, `-13.6M` MACs, `-21.5%` GPU latency) and computing $K(x) = \operatorname{sigmoid}(s(x) - \log\sigma_0^2)$ yields an interpretable spatial gating map driven by learned spatial uncertainty (`sf_jepa_10panel_upstairs_occ0.png` & `sf_jepa_10panel_flat_occ0.png` Panel `10b`): $K(x)$ drops to **`0.03–0.21` on flat ground and visible stair treads**, and rises to **`0.80–0.98` along diagonal stair risers, stone rims, and unobserved occlusion boundaries**.
+2. **Butterworth Partition + Sobolev $W^{2,1}$ Significantly Reduces Ringing & Improves Stair/Global MAE**:
+   - `SF_OrthoWiener` and `SF_OrthoWiener_NoJEPA` achieve the **lowest global MAE (`3.957 / 5.034 cm`)**, **lowest 50%-occ `Train` MAE (`3.276 cm`)**, **lowest `Upstairs` MAE (`2.611 / 3.317 cm`)**, **lowest `Downstairs` MAE (`2.449 / 3.284 cm`)**, **substantially reduced stair overshoot relative to `SF3` (`0.45 cm` vs `1.02 cm`)**, **`31%–40%` lower Laplacian ringing (`0.93 / 0.83 cm` vs `1.35 / 1.38 cm` `SF3`)**, **lowest false-edge rate (`7.48% / 7.43%` All; `6.56%` stair treads)**, and **lowest temporal jitter (`1.18–1.24 cm`)**.
+3. **Geometric Interpretation of the Single-Cell Sharpness Trade-Off (`41.5–44.2%` vs `SF3` `54.4%` vs `Frozen` `24.1%`)**:
+   - Uniform 2D Sobolev $W^{2,1}(\Omega; dx\,dy)$ averages errors uniformly over horizontal grid cells $(x,y)$, where flat stair treads occupy `~91%` of projected horizontal cells while steep stair risers occupy `<9%`.
+   - For a continuous height surface $z = H(x,y)$ embedded in $\mathbb{R}^3$, the exact induced **Riemannian surface area element** is:
+     $$dA = \sqrt{1 + \|\nabla H(x,y)\|^2}\,dx\,dy$$
+     whereas weighting cells by $w_{\text{sq}}(x,y) = 1 + \|\nabla H(x,y)\|^2$ corresponds to a **squared-slope weighting scheme** (rather than the Riemannian surface area measure itself). While gradient-dependent weighting provides a natural geometric candidate for counteracting horizontal projection foreshortening on steep risers, its quantitative impact on single-cell jump retention and ringing remains deferred to future controlled ablations.
+   - Accordingly, **`SF3` (primary locomotion baseline: highest single-cell riser jump retention `54.4%`, narrowest `TransW = 7.70 cm`)** and **`SF_OrthoWiener` (low-ringing, low-overshoot reference: `0.388M` params, lowest stair MAE `2.61 / 3.32 cm`, overshoot `0.45 cm`, ringing `0.83 cm`)** are retained as the two frozen elevation reconstructors for downstream locomotion research.
