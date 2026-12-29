@@ -1,0 +1,81 @@
+{
+  "band_std": {
+    "dc": 18.34460648936782,
+    "ac_low": 0.6918936539857302,
+    "mid": 0.07846969596076804,
+    "high": 0.03237607101498421
+  },
+  "weights": {
+    "height": 1.0,
+    "spatial_jepa": 0.01,
+    "spatial_sigreg": 0.0005,
+    "frequency_jepa": 0.15,
+    "frequency_sigreg": 0.0005,
+    "frequency_recon": 0.06,
+    "gradient": 0.25,
+    "edge": 0.35,
+    "support": 0.1
+  },
+  "terms": {
+    "L_height": {
+      "raw_mean": 0.2568085106710593,
+      "weighted_mean": 0.2568085106710593,
+      "shared_encoder_grad_norm": 1.249001572529475
+    },
+    "L_spatial_jepa": {
+      "raw_mean": 0.0775210801512003,
+      "weighted_mean": 0.0007752107824975004,
+      "shared_encoder_grad_norm": 0.002754867096276333
+    },
+    "L_frequency_jepa": {
+      "raw_mean": 0.18427606547872225,
+      "weighted_mean": 0.027641410939395428,
+      "shared_encoder_grad_norm": 0.005073603766504675
+    },
+    "L_frequency_recon": {
+      "raw_mean": 1.401217798391978,
+      "weighted_mean": 0.08407306671142578,
+      "shared_encoder_grad_norm": 0.33724390467007953
+    },
+    "L_gradient": {
+      "raw_mean": 0.08497351842621963,
+      "weighted_mean": 0.021243379606554907,
+      "shared_encoder_grad_norm": 0.08607142729063828
+    },
+    "L_edge": {
+      "raw_mean": 0.33619794994592667,
+      "weighted_mean": 0.1176692812393109,
+      "shared_encoder_grad_norm": 0.23568100109696388
+    },
+    "L_support": {
+      "raw_mean": 0.47388043254613876,
+      "weighted_mean": 0.04738804387549559,
+      "shared_encoder_grad_norm": 0.11279709078371525
+    }
+  },
+  "gpu": {
+    "device": "cuda:0",
+    "uuid": "GPU-8b49ca6f-40a3-575d-53f1-061a867ddf46",
+    "name": "NVIDIA GeForce RTX 4090"
+  },
+  "split": {
+    "split_sha256": "92e3d451d98fffe701a1cb5dcbb9cbe54ef045e76f62c7f8f99d5f18d9e0f209",
+    "train_runs": 18,
+    "val_runs": 9,
+    "test_runs": 70,
+    "train_seeds": [
+      "411",
+      "412"
+    ],
+    "val_seeds": [
+      "511"
+    ],
+    "test_seeds": [
+      "611",
+      "612",
+      "613",
+      "614",
+      "615"
+    ]
+  }
+}

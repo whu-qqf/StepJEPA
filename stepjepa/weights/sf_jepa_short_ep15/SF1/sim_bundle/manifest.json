@@ -1,0 +1,62 @@
+{
+  "method": "SF-JEPA (SF1)",
+  "variant": "SF1",
+  "epochs": 15,
+  "training_commit": "bb3c16df622f817b98695ded9b1f980a21a8d490",
+  "input_signature": {
+    "coarse": [
+      1,
+      8,
+      2,
+      21,
+      23
+    ],
+    "history": [
+      1,
+      8,
+      99
+    ]
+  },
+  "output_signature": {
+    "height": [
+      1,
+      21,
+      23
+    ],
+    "support": [
+      1,
+      21,
+      23
+    ]
+  },
+  "reconstruction_bounds_m": [
+    -1.5,
+    0.5
+  ],
+  "bev_torchscript": {
+    "cpu": "bev_sru.ts",
+    "cuda": "bev_sru_cuda.ts"
+  },
+  "cuda_ts_verification": {
+    "max_height_err": 0.0,
+    "max_support_err": 0.0
+  },
+  "weights": {
+    "bev_sru.ts": {
+      "bytes": 931377,
+      "sha256": "bdafb5950341bfc58dadfd66fb879b7eced0e590d33b7ba67017f440723b099e"
+    },
+    "bev_sru_cuda.ts": {
+      "bytes": 931649,
+      "sha256": "39a93750bb79023eca9053f540cbb4ebf3efbf702805dd652ae9aa5b5cc2fab5"
+    },
+    "../onnx_cpu/bev_sru.onnx": {
+      "bytes": 1439413,
+      "sha256": "0e3c1a4d6ff50d4ebe484d5b72a4d0cc70e8adc9e12906cca3ed1907f8a10252"
+    },
+    "../best.pt": {
+      "bytes": 1468357,
+      "sha256": "6b699dbeedc7aeb5c64b74b10a9219a3ad826e94782da9d7028d21b73a3103ea"
+    }
+  }
+}
